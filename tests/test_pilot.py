@@ -28,6 +28,8 @@ class TrialTest(unittest.TestCase):
                 return pilot.create(self.db, a, self.clock)
             if a.cmd == "week":
                 return pilot.report(self.db, a, self.clock)
+            if a.cmd == "recalibrate":
+                return pilot.recalibrate(self.db, a, self.clock)
             return pilot.change(self.db, a, self.clock)
 
     def quote(self, model="A"):
@@ -58,12 +60,75 @@ class TrialTest(unittest.TestCase):
         other = self.quote("B")
         self.assertEqual(other["minutes"]["history"], 23)
         self.assertIsNone(other["minutes"]["model_history"])
-        self.assertEqual(other["minutes"]["adjusted"], 20)
+        # No run on model B yet: the correction comes from every model, trusted less.
+        self.assertEqual(other["correction_source"], "all models")
+        self.assertAlmostEqual(other["minutes"]["adjusted"], 20 * (23 / 20) ** (1 / 3))
         self.assertIsNone(self.quote("unknown")["minutes"]["model_history"])
         next_run = self.quote()
         self.assertEqual(next_run["minutes"]["model_history"], 23)
-        self.assertGreater(next_run["minutes"]["adjusted"], 20)
-        self.assertLess(next_run["minutes"]["adjusted"], 23)
+        self.assertEqual(next_run["correction_source"], "same model")
+        self.assertAlmostEqual(next_run["minutes"]["adjusted"], 20 * (23 / 20) ** (1 / 2))
+
+    def finish(self, minutes, model="A"):
+        key = self.quote(model)["id"]
+        self.act("begin", key)
+        self.clock += minutes * 60
+        self.act("close", key, "--outcome", "success", "--note", "checks passed")
+
+    def test_correction_moves_fast_on_agreeing_runs_and_scales_the_range(self):
+        first = self.quote()
+        self.assertEqual((first["correction_factor"], first["correction_source"]), (1.0, None))
+        self.finish(5)  # a quarter of the 20-minute midpoint
+        one = self.quote()
+        self.assertAlmostEqual(one["minutes"]["adjusted"], 10)  # half way, in log terms
+        self.assertAlmostEqual(one["planning_range_minutes"][0], 2.5)
+        self.assertAlmostEqual(one["planning_range_minutes"][1], 20)
+        self.finish(5)
+        self.finish(5)
+        three = self.quote()
+        self.assertEqual(three["correction_observations"], 3)
+        self.assertAlmostEqual(three["minutes"]["adjusted"], 20 * 0.25 ** 0.75)
+
+    def test_same_model_runs_win_over_other_models(self):
+        self.finish(5, "B")
+        self.finish(5, "B")
+        self.assertEqual(self.quote()["correction_source"], "all models")
+        self.finish(40)
+        mine = self.quote()
+        self.assertEqual((mine["correction_source"], mine["correction_observations"]), ("same model", 1))
+        self.assertAlmostEqual(mine["minutes"]["adjusted"], 20 * 2 ** 0.5)
+
+    def test_work_of_another_shape_corrects_when_nothing_closer_exists(self):
+        self.finish(5)
+        other = self.act("quote", "New thing", "--project", "store", "--host", "codex",
+                         "--category", "bug", "--shape", "new", "--model", "A",
+                         "--ordinary", "300", "--low", "5", "--mid", "20", "--high", "40",
+                         "--done", "tests pass", "--risk", "unknown")
+        self.assertIsNone(other["minutes"]["history"])  # baselines stay like-for-like
+        self.assertEqual(other["correction_source"], "any work on this host")
+        self.assertAlmostEqual(other["minutes"]["adjusted"], 20 * 0.25 ** 0.25)
+        elsewhere = self.act("quote", "New thing", "--project", "store", "--host", "claude-code",
+                             "--category", "bug", "--shape", "new", "--model", "A",
+                             "--ordinary", "300", "--low", "5", "--mid", "20", "--high", "40",
+                             "--done", "tests pass", "--risk", "unknown")
+        self.assertEqual(elsewhere["correction_factor"], 1.0)
+
+    def test_recalibrate_drops_old_ratios_but_keeps_history(self):
+        self.finish(5)
+        with self.assertRaises(ValueError):
+            self.act("recalibrate", "--note", " ")
+        self.clock += 1
+        result = self.act("recalibrate", "--note", "midpoints are now sized against logged tasks")
+        self.assertEqual(result["successes_no_longer_used_for_correction"], 1)
+        fresh = self.quote()
+        self.assertEqual((fresh["minutes"]["adjusted"], fresh["correction_source"]), (20, None))
+        self.assertEqual(fresh["minutes"]["history"], 5)
+        self.assertEqual(fresh["basis"], "repo-informed judgment")
+        self.clock += 1
+        self.finish(10)
+        later = self.quote()
+        self.assertEqual(later["correction_observations"], 1)
+        self.assertAlmostEqual(later["minutes"]["adjusted"], 20 * 0.5 ** 0.5)
 
     def test_close_with_actual_minutes_measured_outside_timer(self):
         key = self.quote()["id"]

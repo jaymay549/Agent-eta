@@ -24,7 +24,13 @@ CREATE TABLE IF NOT EXISTS eta_checkpoint (
     task_id TEXT NOT NULL REFERENCES eta_trial(id), at REAL NOT NULL,
     remaining REAL NOT NULL, reason TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS eta_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
+# How many neutral observations the timing correction is shrunk toward. Ratios from
+# the same model and effort are trusted more than ratios pooled across models.
+NEUTRAL_SAME_MODEL = 1
+NEUTRAL_ALL_MODELS = 2
+NEUTRAL_ANY_WORK = 3
 
 
 def positive(value):
@@ -45,6 +51,44 @@ def median(values):
     return statistics.median(values) if values else None
 
 
+def ratio_epoch(db):
+    row = db.execute("SELECT value FROM eta_meta WHERE key='ratio_epoch'").fetchone()
+    return float(row["value"]) if row else 0.0
+
+
+def correction(db, a, cohort, same, now):
+    """Multiplicative bias of past inspected midpoints: (factor, source, observations).
+
+    Uses same-model ratios when there are any, else ratios from every model in the
+    cohort, else ratios from any category and shape on this host. Only tasks quoted
+    since the last `recalibrate` count, because a ratio describes the way midpoints
+    were being made when that task was quoted.
+    """
+    epoch = ratio_epoch(db)
+    anything = db.execute("SELECT * FROM eta_trial WHERE outcome='success' AND host=? AND ended<=? "
+                          "ORDER BY ended DESC LIMIT 30", (a.host, now)).fetchall()
+    for source, group, neutral in (("same model", same, NEUTRAL_SAME_MODEL),
+                                   ("all models", cohort, NEUTRAL_ALL_MODELS),
+                                   ("any work on this host", anything, NEUTRAL_ANY_WORK)):
+        ratios = [elapsed(r, now) / r["mid"] for r in group
+                  if r["created"] >= epoch and elapsed(r, now) > 0]
+        if ratios:
+            n = len(ratios)
+            return math.exp(statistics.median(map(math.log, ratios)) * n / (n + neutral)), source, n
+    return 1.0, None, 0
+
+
+def recalibrate(db, a, now):
+    if not a.note.strip():
+        raise ValueError("say what changed about how estimates are made")
+    dropped = db.execute("SELECT COUNT(*) FROM eta_trial WHERE outcome='success' AND created>=? AND created<?",
+                         (ratio_epoch(db), now)).fetchone()[0]
+    for key, value in (("ratio_epoch", repr(now)), ("ratio_epoch_note", a.note)):
+        db.execute("INSERT OR REPLACE INTO eta_meta (key, value) VALUES (?, ?)", (key, value))
+    return dict(action="recalibrate", note=a.note, successes_no_longer_used_for_correction=dropped,
+                still_used_for_history_baselines=True)
+
+
 def forecast(db, a, now):
     if not a.low <= a.mid <= a.high:
         raise ValueError("expected low <= mid <= high")
@@ -58,11 +102,9 @@ def forecast(db, a, now):
             and r["effort"] == a.effort]
     def timing(group):
         return median([elapsed(r, now) for r in group])
-    # Shrink the observed multiplicative bias toward 1 with four neutral observations.
-    # This trial parameter is evaluated against the unadjusted estimate in the report.
-    ratios = [elapsed(r, now) / r["mid"] for r in same if elapsed(r, now) > 0]
-    factor = math.exp(statistics.median(map(math.log, ratios)) * len(ratios) /
-                      (len(ratios) + 4)) if ratios else 1.0
+    # Shrink the observed multiplicative bias toward 1. The report compares the
+    # result with the unadjusted estimate on the same tasks.
+    factor, source, ratios = correction(db, a, cohort, same, now)
     return {
         "minutes": dict(ordinary=a.ordinary, history=timing(cohort),
                         model_history=timing(same), inspected=a.mid, adjusted=a.mid * factor),
@@ -70,7 +112,8 @@ def forecast(db, a, now):
         "basis": "local timing correction" if ratios else "repo-informed judgment",
         "history_scope": "same project" if local else "across projects",
         "comparable_successes": len(cohort), "model_setting_matches": len(same),
-        "correction_factor": factor,
+        "correction_factor": factor, "correction_source": source,
+        "correction_observations": ratios,
         "inspection_evidence": a.evidence,
         "comparable_ids": [r["id"] for r in cohort],
         "model_setting_ids": [r["id"] for r in same],
@@ -227,6 +270,9 @@ def parser():
             cmd.add_argument("--remaining",type=positive,required=True)
             cmd.add_argument("--reason",required=True)
     commands.add_parser("open", help="list pending and active task IDs")
+    reset = commands.add_parser("recalibrate", help="stop correcting new quotes with ratios from earlier "
+                                "tasks, after a change in how estimates are made")
+    reset.add_argument("--note", required=True)
     review = commands.add_parser("week")
     review.add_argument("--days",type=positive,default=7)
     return p
@@ -247,6 +293,8 @@ def main():
                 result = create(db, a, now)
             elif a.cmd == "week":
                 result = report(db, a, now)
+            elif a.cmd == "recalibrate":
+                result = recalibrate(db, a, now)
             elif a.cmd == "open":
                 result = [dict(id=r["id"], title=r["title"], project=r["project"], state=status(r))
                           for r in db.execute("SELECT * FROM eta_trial WHERE outcome IS NULL ORDER BY created DESC")]

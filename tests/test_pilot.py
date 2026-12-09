@@ -30,6 +30,8 @@ class TrialTest(unittest.TestCase):
                 return pilot.report(self.db, a, self.clock)
             if a.cmd == "recalibrate":
                 return pilot.recalibrate(self.db, a, self.clock)
+            if a.cmd == "export":
+                return pilot.export(self.db, self.clock)
             return pilot.change(self.db, a, self.clock)
 
     def quote(self, model="A"):
@@ -259,6 +261,70 @@ class TrialTest(unittest.TestCase):
         row = self.act("week")["tasks"][0]
         self.assertEqual((row["project"], row["category"], row["shape"]),
                          ("store", "feature", "extend"))
+
+    def test_quote_carries_the_method_and_other_methods_do_not_correct(self):
+        self.finish(10)
+        self.assertEqual(self.quote()["correction_source"], "same model")
+        self.assertEqual(self.act("week")["tasks"][0]["method"], pilot.METHOD)
+        # A quote made under other sizing instructions, or before quotes were stamped,
+        # still counts as history, but its ratio no longer corrects new midpoints.
+        for earlier in (pilot.METHOD - 1, None):
+            with self.db:
+                self.db.execute("UPDATE eta_trial SET method=?", (earlier,))
+            fresh = self.quote()
+            self.assertEqual(fresh["method"], pilot.METHOD)
+            self.assertIsNone(fresh["correction_source"])
+            self.assertEqual((fresh["minutes"]["adjusted"], fresh["minutes"]["history"]), (20, 10))
+
+    def test_export_is_numbers_and_settings_only(self):
+        key = self.act("quote", "Secret client rebuild", "--project", "acme-payroll", "--host", "codex",
+                       "--category", "feature", "--shape", "extend", "--model", "A",
+                       "--ordinary", "300", "--low", "5", "--mid", "20", "--high", "40",
+                       "--evidence", "orders route in the billing module",
+                       "--done", "ledger test passes", "--risk", "tax rounding")["id"]
+        self.act("begin", key)
+        self.clock += 600
+        self.act("close", key, "--outcome", "success", "--note", "checked against the ledger")
+        self.act("close", self.quote()["id"], "--outcome", "abandoned", "--note", "declined by acme")
+        still_open = self.quote()["id"]
+        shared = self.act("export")
+        text = json.dumps(shared)
+        for private in ("Secret", "acme", "billing", "ledger", "rounding", "declined", key, still_open):
+            self.assertNotIn(private, text)
+        done, declined = shared["tasks"]
+        self.assertEqual(shared["verified"], 1)
+        self.assertEqual((done["session_minutes"], done["mid"], done["method"], done["outcome"], done["model"]),
+                         (10, 20, pilot.METHOD, "success", "A"))
+        self.assertEqual((declined["outcome"], declined["session_minutes"]), ("abandoned", None))
+        # The same task keeps its key, so a second export can be counted once.
+        self.assertEqual(done["key"], self.act("export")["tasks"][0]["key"])
+
+    def test_history_from_before_the_stamp_is_upgraded_and_export_writes_a_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "history.sqlite3"
+            old = sqlite3.connect(path)
+            old.executescript(pilot.SCHEMA.replace(", method INTEGER", ""))
+            old.execute("""INSERT INTO eta_trial (id,created,started,ended,outcome,verification,project,host,
+                model,effort,category,shape,title,done,risk,ordinary,low,mid,high,forecast)
+                VALUES ('abc',1,2,602,'success','ok','store','codex','A','unknown','feature','extend',
+                'Old task','d','r',300,5,20,40,?)""", (json.dumps({"minutes": {"adjusted": 20}}),))
+            old.commit()
+            old.close()
+            env = dict(os.environ, AGENT_ETA_DB=str(path))
+            def run(*args):
+                return json.loads(subprocess.check_output([sys.executable, str(SCRIPTS / "pilot.py"), *args],
+                                                          cwd=tmp, env=env))
+            quoted = run("quote", "New task", "--project", "store", "--host", "codex", "--model", "A",
+                         "--category", "feature", "--shape", "extend", "--ordinary", "300",
+                         "--low", "5", "--mid", "20", "--high", "40", "--done", "d", "--risk", "r")
+            self.assertEqual((quoted["method"], quoted["minutes"]["history"]), (pilot.METHOD, 10))
+            self.assertIsNone(quoted["correction_source"])
+            target = Path(tmp) / "share.json"
+            written = run("export", "--out", str(target))
+            self.assertEqual((written["tasks"], written["verified"]), (1, 1))
+            text = target.read_text(encoding="utf-8")
+            self.assertNotIn("Old task", text)
+            self.assertIsNone(json.loads(text)["tasks"][0]["method"])
 
     def test_installed_entrypoint_and_legacy_database(self):
         with tempfile.TemporaryDirectory() as tmp:

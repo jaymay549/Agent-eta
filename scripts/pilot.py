@@ -1,5 +1,6 @@
 """Prospective, local AI coding ETA trial. Python 3.9+, standard library."""
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -10,6 +11,13 @@ import uuid
 from pathlib import Path
 
 METHODS = ("ordinary", "history", "model_history", "inspected", "adjusted")
+# Which sizing instructions a quote was made under. Raise it by one whenever SKILL.md
+# changes how the agent arrives at low / mid / high. The ratio of actual time to the
+# midpoint is only comparable between quotes made the same way, so the correction uses
+# quotes that carry the current number, and shared exports carry it on every row.
+# 1 = judgment from inspection alone (quotes from before the stamp have no number);
+# 2 = midpoints sized against logged tasks and the machine's calibration notes.
+METHOD = 2
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS eta_trial (
     id TEXT PRIMARY KEY, created REAL NOT NULL, started REAL, ended REAL,
@@ -18,7 +26,7 @@ CREATE TABLE IF NOT EXISTS eta_trial (
     category TEXT NOT NULL, shape TEXT NOT NULL, title TEXT NOT NULL,
     done TEXT NOT NULL, risk TEXT NOT NULL, ordinary REAL NOT NULL,
     low REAL NOT NULL, mid REAL NOT NULL, high REAL NOT NULL, budget REAL,
-    forecast TEXT NOT NULL
+    forecast TEXT NOT NULL, method INTEGER
 );
 CREATE TABLE IF NOT EXISTS eta_checkpoint (
     task_id TEXT NOT NULL REFERENCES eta_trial(id), at REAL NOT NULL,
@@ -51,6 +59,12 @@ def median(values):
     return statistics.median(values) if values else None
 
 
+def migrate(db):
+    """Bring a history file made by an earlier version up to the current tables."""
+    if "method" not in {r["name"] for r in db.execute("PRAGMA table_info(eta_trial)")}:
+        db.execute("ALTER TABLE eta_trial ADD COLUMN method INTEGER")
+
+
 def ratio_epoch(db):
     row = db.execute("SELECT value FROM eta_meta WHERE key='ratio_epoch'").fetchone()
     return float(row["value"]) if row else 0.0
@@ -63,8 +77,8 @@ def correction(db, a, cohort, same, now):
 
     Uses same-model ratios when there are any, else ratios from every model in the
     cohort, else ratios from any category and shape on this host. Only tasks quoted
-    since the last `recalibrate` count, because a ratio describes the way midpoints
-    were being made when that task was quoted.
+    under the current METHOD and since the last `recalibrate` count, because a ratio
+    describes the way midpoints were being made when that task was quoted.
     """
     epoch = ratio_epoch(db)
     anything = db.execute("SELECT * FROM eta_trial WHERE outcome='success' AND host=? AND ended<=? "
@@ -73,7 +87,7 @@ def correction(db, a, cohort, same, now):
                                    ("all models", cohort, NEUTRAL_ALL_MODELS),
                                    ("any work on this host", anything, NEUTRAL_ANY_WORK)):
         ratios = [elapsed(r, now) / r["mid"] for r in group
-                  if r["created"] >= epoch and elapsed(r, now) > 0]
+                  if r["method"] == METHOD and r["created"] >= epoch and elapsed(r, now) > 0]
         if ratios:
             n = len(ratios)
             return (math.exp(statistics.median(map(math.log, ratios)) * n / (n + neutral)), source, n,
@@ -145,10 +159,11 @@ def create(db, a, now):
     key = uuid.uuid4().hex[:12]
     db.execute("""
         INSERT INTO eta_trial (id,created,project,host,model,effort,category,shape,title,
-        done,risk,ordinary,low,mid,high,budget,forecast) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        done,risk,ordinary,low,mid,high,budget,forecast,method) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     """, (key, now, a.project, a.host, a.model, a.effort, a.category, a.shape, a.title,
-          a.done, a.risk, a.ordinary, a.low, a.mid, a.high, a.budget, json.dumps(prediction)))
-    return dict(id=key, status="quoted", model=a.model, effort=a.effort, budget=a.budget, **prediction)
+          a.done, a.risk, a.ordinary, a.low, a.mid, a.high, a.budget, json.dumps(prediction), METHOD))
+    return dict(id=key, status="quoted", model=a.model, effort=a.effort, budget=a.budget,
+                method=METHOD, **prediction)
 
 
 def status(r):
@@ -259,11 +274,43 @@ def report(db, a, now):
                 adjusted_range=dict(inside=sum(hits), verified=len(hits), below=below, above=above),
                 tasks=[dict(id=r["id"], title=r["title"], project=r["project"],
                             category=r["category"], shape=r["shape"],
-                            model=r["model"], effort=r["effort"],
+                            model=r["model"], effort=r["effort"], method=r["method"],
                             outcome=status(r), budget=r["budget"], session_minutes=elapsed(r,now),
                             wall_minutes=((r["ended"] or now)-r["started"])/60,
                             predictions=f["minutes"], basis=f["basis"], note=r["verification"])
                        for r,f in cases])
+
+
+EXPORT_LEAVES_OUT = ("task titles, project names, finish lines, risks, evidence and notes, "
+                     "task IDs, and dates more exact than the month")
+
+
+def export(db, now):
+    """Closed tasks as numbers and settings only, for pooling with other people's.
+
+    Nothing that says what the work was leaves the machine. `key` is a one-way hash
+    of the local task ID, so the same task exported twice can be counted once.
+    """
+    epoch = ratio_epoch(db)
+    tasks = []
+    for r in db.execute("SELECT * FROM eta_trial WHERE outcome IS NOT NULL ORDER BY created"):
+        f = json.loads(r["forecast"])
+        verified = r["outcome"] == "success"
+        tasks.append(dict(
+            key=hashlib.sha256(("agent-eta:" + r["id"]).encode()).hexdigest()[:16],
+            quoted_month=time.strftime("%Y-%m", time.gmtime(r["created"])),
+            method=r["method"], since_recalibrate=r["created"] >= epoch,
+            host=r["host"], model=r["model"], effort=r["effort"],
+            category=r["category"], shape=r["shape"],
+            ordinary=r["ordinary"], low=r["low"], mid=r["mid"], high=r["high"],
+            adjusted=f["minutes"]["adjusted"], correction_source=f.get("correction_source"),
+            correction_observations=f.get("correction_observations"),
+            comparable_successes=f.get("comparable_successes"),
+            outcome=r["outcome"],
+            session_minutes=round(elapsed(r, now), 2) if verified else None,
+            measured_outside_timer=(r["verification"] or "").startswith("[actual measured outside the timer")))
+    return dict(format=1, current_method=METHOD, leaves_out=EXPORT_LEAVES_OUT,
+                verified=sum(t["session_minutes"] is not None for t in tasks), tasks=tasks)
 
 
 def parser():
@@ -296,6 +343,9 @@ def parser():
     reset = commands.add_parser("recalibrate", help="stop correcting new quotes with ratios from earlier "
                                 "tasks, after a change in how estimates are made")
     reset.add_argument("--note", required=True)
+    share = commands.add_parser("export", help="closed tasks as numbers only, for sharing: no titles, "
+                                "project names, evidence or notes")
+    share.add_argument("--out", help="write the export to this file instead of printing it")
     review = commands.add_parser("week")
     review.add_argument("--days",type=positive,default=7)
     return p
@@ -317,6 +367,7 @@ def main():
         with sqlite3.connect(path, timeout=10) as db:
             db.row_factory = sqlite3.Row
             db.executescript(SCHEMA)
+            migrate(db)
             db.execute("BEGIN IMMEDIATE")
             now = time.time()
             if a.cmd == "quote":
@@ -325,6 +376,13 @@ def main():
                 result = report(db, a, now)
             elif a.cmd == "recalibrate":
                 result = recalibrate(db, a, now)
+            elif a.cmd == "export":
+                result = export(db, now)
+                if a.out:
+                    target = Path(a.out).expanduser()
+                    target.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+                    result = dict(action="export", path=str(target), tasks=len(result["tasks"]),
+                                  verified=result["verified"], leaves_out=EXPORT_LEAVES_OUT)
             elif a.cmd == "open":
                 result = [dict(id=r["id"], title=r["title"], project=r["project"], state=status(r))
                           for r in db.execute("SELECT * FROM eta_trial WHERE outcome IS NULL ORDER BY created DESC")]

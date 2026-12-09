@@ -4,6 +4,8 @@ import hashlib
 import json
 import math
 import os
+import random
+import shlex
 import sqlite3
 import statistics
 import time
@@ -26,7 +28,7 @@ CREATE TABLE IF NOT EXISTS eta_trial (
     category TEXT NOT NULL, shape TEXT NOT NULL, title TEXT NOT NULL,
     done TEXT NOT NULL, risk TEXT NOT NULL, ordinary REAL NOT NULL,
     low REAL NOT NULL, mid REAL NOT NULL, high REAL NOT NULL, budget REAL,
-    forecast TEXT NOT NULL, method INTEGER
+    forecast TEXT NOT NULL, method INTEGER, auto INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS eta_checkpoint (
     task_id TEXT NOT NULL REFERENCES eta_trial(id), at REAL NOT NULL,
@@ -39,6 +41,19 @@ CREATE TABLE IF NOT EXISTS eta_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 NEUTRAL_SAME_MODEL = 1
 NEUTRAL_ALL_MODELS = 2
 NEUTRAL_ANY_WORK = 3
+# Automatic tracking: every new coding task is timed until this many verified tasks can
+# feed the correction, then one task in this many, picked before the task is seen.
+AUTOTRACK_FIRST = 20
+AUTOTRACK_EVERY = 5
+# An automatically tracked task nobody has touched for this long is closed by the script.
+STALE_HOURS = 24
+
+
+def whole(value):
+    result = int(value)
+    if not 1 <= result <= 10000:
+        raise argparse.ArgumentTypeError("use a whole number from 1 to 10000")
+    return result
 
 
 def positive(value):
@@ -61,13 +76,23 @@ def median(values):
 
 def migrate(db):
     """Bring a history file made by an earlier version up to the current tables."""
-    if "method" not in {r["name"] for r in db.execute("PRAGMA table_info(eta_trial)")}:
-        db.execute("ALTER TABLE eta_trial ADD COLUMN method INTEGER")
+    have = {r["name"] for r in db.execute("PRAGMA table_info(eta_trial)")}
+    for column, kind in (("method", "INTEGER"), ("auto", "INTEGER NOT NULL DEFAULT 0")):
+        if column not in have:
+            db.execute(f"ALTER TABLE eta_trial ADD COLUMN {column} {kind}")
+
+
+def meta(db, key, default=None):
+    row = db.execute("SELECT value FROM eta_meta WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def set_meta(db, key, value):
+    db.execute("INSERT OR REPLACE INTO eta_meta (key, value) VALUES (?, ?)", (key, str(value)))
 
 
 def ratio_epoch(db):
-    row = db.execute("SELECT value FROM eta_meta WHERE key='ratio_epoch'").fetchone()
-    return float(row["value"]) if row else 0.0
+    return float(meta(db, "ratio_epoch", 0.0))
 
 
 def correction(db, a, cohort, same, now):
@@ -159,11 +184,13 @@ def create(db, a, now):
     key = uuid.uuid4().hex[:12]
     db.execute("""
         INSERT INTO eta_trial (id,created,project,host,model,effort,category,shape,title,
-        done,risk,ordinary,low,mid,high,budget,forecast,method) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        done,risk,ordinary,low,mid,high,budget,forecast,method,auto)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     """, (key, now, a.project, a.host, a.model, a.effort, a.category, a.shape, a.title,
-          a.done, a.risk, a.ordinary, a.low, a.mid, a.high, a.budget, json.dumps(prediction), METHOD))
+          a.done, a.risk, a.ordinary, a.low, a.mid, a.high, a.budget, json.dumps(prediction), METHOD,
+          int(bool(getattr(a, "auto", False)))))
     return dict(id=key, status="quoted", model=a.model, effort=a.effort, budget=a.budget,
-                method=METHOD, **prediction)
+                method=METHOD, auto=bool(getattr(a, "auto", False)), **prediction)
 
 
 def status(r):
@@ -269,16 +296,135 @@ def report(db, a, now):
             hits.append(lo <= elapsed(r, now) <= hi)
             below += elapsed(r, now) < lo
             above += elapsed(r, now) > hi
-    return dict(days=a.days, started=len(rows), outcomes=statuses, methods=methods,
+    return dict(days=a.days, started=len(rows), auto_tracked=sum(bool(r["auto"]) for r in rows),
+                outcomes=statuses, methods=methods,
                 history_model_comparison_on_same_tasks=model_comparison,
                 adjusted_range=dict(inside=sum(hits), verified=len(hits), below=below, above=above),
                 tasks=[dict(id=r["id"], title=r["title"], project=r["project"],
                             category=r["category"], shape=r["shape"],
                             model=r["model"], effort=r["effort"], method=r["method"],
-                            outcome=status(r), budget=r["budget"], session_minutes=elapsed(r,now),
+                            auto=bool(r["auto"]), outcome=status(r), budget=r["budget"], session_minutes=elapsed(r,now),
                             wall_minutes=((r["ended"] or now)-r["started"])/60,
                             predictions=f["minutes"], basis=f["basis"], note=r["verification"])
                        for r,f in cases])
+
+
+def autotrack_state(db):
+    """Whether automatic tracking is on, and which of its two phases it is in.
+
+    `timed` counts the verified tasks whose ratio can feed the correction (quoted under
+    the current METHOD, since the last `recalibrate`). While it is below `first`, every
+    new coding task is tracked; a method change or a recalibrate therefore brings
+    every-task tracking back by itself.
+    """
+    first = int(meta(db, "autotrack_first", AUTOTRACK_FIRST))
+    every = int(meta(db, "autotrack_every", AUTOTRACK_EVERY))
+    timed = db.execute("SELECT COUNT(*) FROM eta_trial WHERE outcome='success' AND method=? AND created>=?",
+                       (METHOD, ratio_epoch(db))).fetchone()[0]
+    return dict(on=meta(db, "autotrack", "off") == "on", first=first, then_every=every, timed=timed,
+                phase="calibrating" if timed < first else "sampling")
+
+
+def hook_command():
+    return f"python3 {shlex.quote(str(Path(__file__).resolve()))} hook"
+
+
+def autotrack(db, a):
+    if a.state in ("on", "off"):
+        set_meta(db, "autotrack", a.state)
+    for key, value in (("autotrack_first", a.first), ("autotrack_every", a.then_every)):
+        if value is not None:
+            set_meta(db, key, value)
+    if a.then_every is not None:
+        db.execute("DELETE FROM eta_meta WHERE key IN ('sample_pos', 'sample_pick')")
+    state = autotrack_state(db)
+    return dict(action="autotrack", **state, hook_command=hook_command(),
+                needs="the agent host must run hook_command on each prompt (README, Automatic tracking); "
+                      "without that nothing is tracked automatically")
+
+
+def sample(db, pick=random.randrange):
+    """Should the coding task that is about to start be tracked? Called once per new task.
+
+    After calibration, one task in every block of `then_every` is tracked, at a position
+    drawn before the block starts, so what the task is cannot influence the choice.
+    """
+    state = autotrack_state(db)
+    if not state["on"]:
+        return dict(track=False, reason="automatic tracking is off", **state)
+    if state["phase"] == "calibrating":
+        return dict(track=True, reason=f"calibrating: {state['timed']} of {state['first']} timed tasks on record",
+                    **state)
+    every = state["then_every"]
+    pos, chosen = int(meta(db, "sample_pos", 0)), meta(db, "sample_pick")
+    if chosen is None or pos >= every or int(chosen) >= every:
+        pos, chosen = 0, pick(every)
+    track = pos == int(chosen)
+    pos += 1
+    if pos >= every:
+        pos, chosen = 0, pick(every)
+    set_meta(db, "sample_pos", pos)
+    set_meta(db, "sample_pick", chosen)
+    return dict(track=track, reason=f"sampling one task in {every}", **state)
+
+
+def sweep(db, now, skip=None):
+    """Close automatically tracked tasks nobody has touched for STALE_HOURS.
+
+    A session that ends mid-task leaves its task open. A quote that never began is
+    closed `abandoned`; one that began is closed `unmeasured`, because its clock kept
+    running. Tasks tracked by hand are never touched.
+    """
+    closed = []
+    for r in db.execute("SELECT * FROM eta_trial WHERE outcome IS NULL AND auto=1").fetchall():
+        if r["id"] == skip:
+            continue
+        checkpoint = db.execute("SELECT MAX(at) FROM eta_checkpoint WHERE task_id=?", (r["id"],)).fetchone()[0]
+        last = max(t for t in (r["created"], r["started"], r["paused"], checkpoint) if t is not None)
+        if now - last < STALE_HOURS * 3600:
+            continue
+        outcome = "abandoned" if r["started"] is None else "unmeasured"
+        db.execute("UPDATE eta_trial SET ended=?, outcome=?, verification=? WHERE id=?",
+                   (now, outcome, f"[closed by the script: tracked automatically and left open over "
+                                  f"{STALE_HOURS} hours]", r["id"]))
+        closed.append(dict(id=r["id"], title=r["title"], outcome=outcome))
+    return closed
+
+
+def hook_text(db):
+    """The line an agent host adds to each prompt while automatic tracking is on."""
+    state = autotrack_state(db)
+    if not state["on"]:
+        return ""
+    here = Path(__file__).resolve()
+    skill = shlex.quote(str(here.parents[1] / "SKILL.md"))
+    if state["phase"] == "calibrating":
+        what = (f"Automatic tracking is on (calibrating: {state['timed']} of {state['first']} timed tasks). "
+                "If this message starts a new coding task, time it with the agent-eta skill in quiet mode")
+    else:
+        what = (f"Automatic tracking is on (sampling one task in {state['then_every']}). "
+                f"If this message starts a new coding task, first run `python3 {shlex.quote(str(here))} sample` "
+                "and time the task with the agent-eta skill in quiet mode only if it answers \"track\": true")
+    return (f"[agent-eta] {what}: see \"Automatic tracking\" in {skill}. If it is a question, a follow-up "
+            "to work already under way, or not a change to code, ignore this line and do not mention it.")
+
+
+def run_hook(path):
+    """Print the hook's JSON, or nothing. Never fails: a hook error would hold up the prompt."""
+    try:
+        if not path.is_file():
+            return
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
+        try:
+            db.row_factory = sqlite3.Row
+            text = hook_text(db)
+        finally:
+            db.close()
+        if text:
+            print(json.dumps(dict(hookSpecificOutput=dict(hookEventName="UserPromptSubmit",
+                                                          additionalContext=text))))
+    except Exception:
+        pass
 
 
 EXPORT_LEAVES_OUT = ("task titles, project names, finish lines, risks, evidence and notes, "
@@ -299,7 +445,7 @@ def export(db, now):
         tasks.append(dict(
             key=hashlib.sha256(("agent-eta:" + r["id"]).encode()).hexdigest()[:16],
             quoted_month=time.strftime("%Y-%m", time.gmtime(r["created"])),
-            method=r["method"], since_recalibrate=r["created"] >= epoch,
+            method=r["method"], since_recalibrate=r["created"] >= epoch, auto=bool(r["auto"]),
             host=r["host"], model=r["model"], effort=r["effort"],
             category=r["category"], shape=r["shape"],
             ordinary=r["ordinary"], low=r["low"], mid=r["mid"], high=r["high"],
@@ -321,6 +467,8 @@ def parser():
     for key in ("project","host","done","risk"):
         quote.add_argument("--"+key, required=True)
     quote.add_argument("--evidence", help="brief repo observation supporting the inspected estimate")
+    quote.add_argument("--auto", action="store_true",
+                       help="the tracking was started by automatic tracking, not asked for")
     for key in ("model","effort"):
         quote.add_argument("--"+key, default="unknown")
     quote.add_argument("--category", choices=("feature","bug","refactor","test","infra","other"), required=True)
@@ -346,6 +494,14 @@ def parser():
     share = commands.add_parser("export", help="closed tasks as numbers only, for sharing: no titles, "
                                 "project names, evidence or notes")
     share.add_argument("--out", help="write the export to this file instead of printing it")
+    auto = commands.add_parser("autotrack", help="turn automatic tracking on or off, or show its state")
+    auto.add_argument("state", nargs="?", choices=("on", "off", "status"), default="status")
+    auto.add_argument("--first", type=whole, help=f"track every new task until this many are timed "
+                      f"(default {AUTOTRACK_FIRST})")
+    auto.add_argument("--then-every", type=whole, help=f"after that, track one task in this many "
+                      f"(default {AUTOTRACK_EVERY})")
+    commands.add_parser("sample", help="say whether the coding task about to start should be tracked")
+    commands.add_parser("hook", help="for the agent host: print the per-prompt reminder, or nothing")
     review = commands.add_parser("week")
     review.add_argument("--days",type=positive,default=7)
     return p
@@ -355,6 +511,9 @@ def main():
     p = parser()
     a = p.parse_args()
     path = Path(os.getenv("AGENT_ETA_DB", "~/.agent-eta/history.sqlite3")).expanduser()
+    if a.cmd == "hook":
+        run_hook(path)
+        return
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         if a.cmd == "calibration":
@@ -370,12 +529,17 @@ def main():
             migrate(db)
             db.execute("BEGIN IMMEDIATE")
             now = time.time()
+            stale = sweep(db, now, getattr(a, "id", None))
             if a.cmd == "quote":
                 result = create(db, a, now)
             elif a.cmd == "week":
                 result = report(db, a, now)
             elif a.cmd == "recalibrate":
                 result = recalibrate(db, a, now)
+            elif a.cmd == "autotrack":
+                result = autotrack(db, a)
+            elif a.cmd == "sample":
+                result = sample(db)
             elif a.cmd == "export":
                 result = export(db, now)
                 if a.out:
@@ -388,6 +552,8 @@ def main():
                           for r in db.execute("SELECT * FROM eta_trial WHERE outcome IS NULL ORDER BY created DESC")]
             else:
                 result = change(db, a, now)
+            if stale and isinstance(result, dict):
+                result["closed_stale"] = stale
         print(json.dumps(result, indent=2, allow_nan=False))
     except (OSError, sqlite3.Error, ValueError) as exc:
         p.exit(2, f"agent-eta: {exc}\n")

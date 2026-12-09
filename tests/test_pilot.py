@@ -32,6 +32,8 @@ class TrialTest(unittest.TestCase):
                 return pilot.recalibrate(self.db, a, self.clock)
             if a.cmd == "export":
                 return pilot.export(self.db, self.clock)
+            if a.cmd == "autotrack":
+                return pilot.autotrack(self.db, a)
             return pilot.change(self.db, a, self.clock)
 
     def quote(self, model="A"):
@@ -303,7 +305,7 @@ class TrialTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "history.sqlite3"
             old = sqlite3.connect(path)
-            old.executescript(pilot.SCHEMA.replace(", method INTEGER", ""))
+            old.executescript(pilot.SCHEMA.replace(", method INTEGER, auto INTEGER NOT NULL DEFAULT 0", ""))
             old.execute("""INSERT INTO eta_trial (id,created,started,ended,outcome,verification,project,host,
                 model,effort,category,shape,title,done,risk,ordinary,low,mid,high,forecast)
                 VALUES ('abc',1,2,602,'success','ok','store','codex','A','unknown','feature','extend',
@@ -324,7 +326,90 @@ class TrialTest(unittest.TestCase):
             self.assertEqual((written["tasks"], written["verified"]), (1, 1))
             text = target.read_text(encoding="utf-8")
             self.assertNotIn("Old task", text)
-            self.assertIsNone(json.loads(text)["tasks"][0]["method"])
+            self.assertEqual((json.loads(text)["tasks"][0]["method"], json.loads(text)["tasks"][0]["auto"]),
+                             (None, False))
+
+    def test_autotrack_times_every_task_first_then_one_in_each_block(self):
+        self.assertFalse(pilot.sample(self.db)["track"])  # off until switched on
+        state = self.act("autotrack", "on", "--first", "2", "--then-every", "3")
+        self.assertEqual((state["on"], state["phase"], state["timed"]), (True, "calibrating", 0))
+        self.assertIn("pilot.py", state["hook_command"])
+        self.assertTrue(pilot.sample(self.db)["track"])
+        self.finish(10)
+        self.assertTrue(pilot.sample(self.db)["track"])
+        self.finish(10)
+        # Two timed tasks on record: now one task in each block of three, at a position
+        # drawn before the block starts.
+        self.assertEqual(self.act("autotrack")["phase"], "sampling")
+        picks = iter([1, 0, 2])
+        with self.db:
+            answers = [pilot.sample(self.db, pick=lambda n: next(picks))["track"] for _ in range(6)]
+        self.assertEqual(answers, [False, True, False, True, False, False])
+        # Ratios that no longer feed the correction do not count: every task again.
+        self.clock += 1
+        self.act("recalibrate", "--note", "new sizing rule")
+        self.assertEqual(self.act("autotrack")["phase"], "calibrating")
+        self.act("autotrack", "off")
+        self.assertFalse(pilot.sample(self.db)["track"])
+        self.assertEqual(pilot.hook_text(self.db), "")
+
+    def test_hook_line_follows_the_phase(self):
+        self.act("autotrack", "on", "--first", "1")
+        calibrating = pilot.hook_text(self.db)
+        self.assertTrue(calibrating.startswith("[agent-eta] "))
+        self.assertIn("calibrating: 0 of 1", calibrating)
+        self.assertIn("SKILL.md", calibrating)
+        self.assertNotIn(" sample`", calibrating)
+        self.finish(10)
+        self.assertIn("pilot.py sample`", pilot.hook_text(self.db))
+
+    def test_auto_flag_is_recorded_and_stale_auto_tasks_are_closed(self):
+        def auto_quote():
+            return self.act("quote", "Export", "--project", "store", "--host", "codex", "--auto",
+                            "--category", "feature", "--shape", "extend", "--model", "A",
+                            "--ordinary", "300", "--low", "5", "--mid", "20", "--high", "40",
+                            "--done", "tests pass", "--risk", "pagination")
+        running, quoted, kept = auto_quote(), auto_quote()["id"], auto_quote()["id"]
+        self.assertTrue(running["auto"])
+        by_hand = self.quote()["id"]
+        self.assertFalse(self.act("show", by_hand)["task"]["auto"])
+        for key in (running["id"], kept, by_hand):
+            self.act("begin", key)
+        self.assertEqual(pilot.sweep(self.db, self.clock + 23 * 3600), [])
+        self.clock += 25 * 3600
+        with self.db:
+            closed = pilot.sweep(self.db, self.clock, skip=kept)
+        self.assertEqual({(c["id"], c["outcome"]) for c in closed},
+                         {(running["id"], "unmeasured"), (quoted, "abandoned")})
+        # The task being acted on and the task tracked by hand are left alone.
+        self.assertEqual(self.act("close", kept, "--outcome", "success", "--note", "ok")["outcome"], "success")
+        self.assertEqual(self.act("show", by_hand)["status"], "running")
+        week = self.act("week", "--days", "30")
+        self.assertEqual(week["auto_tracked"], 2)
+        self.assertEqual({t["id"]: t["auto"] for t in week["tasks"]}[by_hand], False)
+        self.assertEqual(sum(t["auto"] for t in self.act("export")["tasks"]), 3)
+
+    def test_hook_command_never_fails_and_prints_only_when_tracking_is_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "history.sqlite3"
+            env = dict(os.environ, AGENT_ETA_DB=str(path))
+            def run(*args):
+                done = subprocess.run([sys.executable, str(SCRIPTS / "pilot.py"), *args], cwd=tmp, env=env,
+                                      input="{}", capture_output=True, text=True)
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
+                return done.stdout
+            self.assertEqual(run("hook"), "")
+            self.assertFalse(path.exists())  # the hook never creates a history file
+            path.write_text("not a database")
+            self.assertEqual(run("hook"), "")
+            path.unlink()
+            self.assertFalse(json.loads(run("autotrack"))["on"])
+            self.assertEqual(run("hook"), "")
+            self.assertTrue(json.loads(run("autotrack", "on"))["on"])
+            out = json.loads(run("hook"))["hookSpecificOutput"]
+            self.assertEqual(out["hookEventName"], "UserPromptSubmit")
+            self.assertIn("[agent-eta] Automatic tracking is on (calibrating: 0 of 20", out["additionalContext"])
+            self.assertTrue(json.loads(run("sample"))["track"])
 
     def test_installed_entrypoint_and_legacy_database(self):
         with tempfile.TemporaryDirectory() as tmp:

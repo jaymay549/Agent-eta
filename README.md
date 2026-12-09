@@ -21,12 +21,53 @@ Use it on consecutive coding tasks, including the awkward ones. Example requests
 - “Use agent-eta to estimate this change. I only want the estimate.”
 - “Use agent-eta to review my last week. Which method worked best?”
 
-The skill checks `open` first and continues a matching pending, running or paused task, so the same work is never quoted twice. Otherwise it records a quote before starting the clock. It tracks a focused session through verification and separately reports elapsed wall time. The week command compares tasks started within the previous seven days, as of the moment it is run; `week --days N` widens it, and each task row carries its project, category and shape so a new quote can be sized against logged work and reuse the same project nickname. The skill runs when invoked. You can also use its CLI directly, from any repo:
+The skill checks `open` first and continues a matching pending, running or paused task, so the same work is never quoted twice. Otherwise it records a quote before starting the clock. It tracks a focused session through verification and separately reports elapsed wall time. The week command compares tasks started within the previous seven days, as of the moment it is run; `week --days N` widens it, and each task row carries its project, category and shape so a new quote can be sized against logged work and reuse the same project nickname. The skill runs when invoked, or by itself once automatic tracking is on (next section). You can also use its CLI directly, from any repo:
 
 ```sh
 python3 ~/.claude/skills/agent-eta/scripts/pilot.py open
 python3 ~/.claude/skills/agent-eta/scripts/pilot.py week
 ```
+
+## Automatic tracking
+
+The skill only records the tasks it is invoked for, and people forget. In the author's log nothing was recorded for two weeks while work shipped. Automatic tracking fixes that: every new coding task is timed until 20 verified tasks can feed the correction, then one task in 5, picked by the script before the task is seen so that the sample does not lean toward big or memorable work.
+
+```sh
+python3 ~/.claude/skills/agent-eta/scripts/pilot.py autotrack on                        # defaults: 20, then 1 in 5
+python3 ~/.claude/skills/agent-eta/scripts/pilot.py autotrack on --first 10 --then-every 3
+python3 ~/.claude/skills/agent-eta/scripts/pilot.py autotrack                           # show the state
+python3 ~/.claude/skills/agent-eta/scripts/pilot.py autotrack off
+```
+
+A skill cannot switch itself on, so the agent host has to be told once to ask the script on each prompt.
+
+**Claude Code.** Add this to `~/.claude/settings.json` (merge it with any hooks already there), then start a new session:
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "python3 ~/.claude/skills/agent-eta/scripts/pilot.py hook", "timeout": 5 } ] }
+    ]
+  }
+}
+```
+
+`pilot.py hook` prints nothing while tracking is off, and otherwise one line for the agent: time this task if the message starts a new coding task. It never fails and never creates the history file, so it cannot hold up a prompt.
+
+**Other hosts** (Codex and anything else that reads an instruction file): add one line to the global instructions, for Codex `~/.codex/AGENTS.md`. This is less reliable than a hook, because the agent has to remember it.
+
+```
+At the start of each new coding task, run `python3 ~/.codex/skills/agent-eta/scripts/pilot.py sample`. If it answers "track": true, time the task with the agent-eta skill in quiet mode.
+```
+
+What to expect:
+
+- A tracked task costs about a minute of extra inspection, and the agent says in one line that it is timing the task and what it expects. It does not stop to ask.
+- The agent decides whether a message starts a coding task; questions and follow-ups are skipped. Some tasks will be missed.
+- A task left open (the session ended first) is picked up next time. One untouched for 24 hours is closed by the script and kept out of the scores.
+- A `recalibrate`, or a skill update with a new method number, starts the every-task phase again, because the correction is starting again too.
+- The weekly report and the export mark each task `auto` or not, so tasks you chose to time can be told apart from the sample.
 
 ## How estimates work
 
@@ -50,7 +91,7 @@ What a review finds is written to `calibration.md` beside the history file (`pil
 
 Nothing is sent anywhere unless you send it. `pilot.py export` prints your closed tasks as numbers and settings only, and `pilot.py export --out my-runs.json` writes them to a file:
 
-- Included: host, model, effort, category, shape, the ordinary guess, the low / mid / high you were quoted, the adjusted estimate and what it was corrected from, the outcome, verified session minutes, the month of the quote, and the method number.
+- Included: host, model, effort, category, shape, whether the task was tracked automatically, the ordinary guess, the low / mid / high you were quoted, the adjusted estimate and what it was corrected from, the outcome, verified session minutes, the month of the quote, and the method number.
 - Left out: task titles, project names, finish lines, risks, evidence, notes, task IDs and exact dates. Each row has a `key`, a one-way hash of the local task ID, so the same task exported twice can be counted once.
 
 Host, model and effort are whatever was typed into the quote, so read the file before you share it. There is no shared baseline yet: the export exists so that runs logged now can be pooled later, by method number, once enough people have some. If you change how `SKILL.md` tells the agent to size a task, raise `METHOD` in `scripts/pilot.py` in the same change.
@@ -61,6 +102,6 @@ This is one person's log, shown as an example of what a review produces. Six ver
 
 ## Storage and compatibility
 
-Both CLIs use the local SQLite path `~/.agent-eta/history.sqlite3` or `AGENT_ETA_DB`; the calibration notes are `calibration.md` in the same folder. The pilot adds its own tables (`eta_trial`, `eta_checkpoint`, and `eta_meta` for the `recalibrate` date). A history file from an earlier version gains the `method` column the first time the script runs. The original `scripts/eta.py` commands and historical records remain available. Legacy timers lack frozen forecasts and pause information and are excluded from the prospective trial. No account or upload is required.
+Both CLIs use the local SQLite path `~/.agent-eta/history.sqlite3` or `AGENT_ETA_DB`; the calibration notes are `calibration.md` in the same folder. The pilot adds its own tables (`eta_trial`, `eta_checkpoint`, and `eta_meta` for the `recalibrate` date and the automatic-tracking settings). A history file from an earlier version gains the `method` and `auto` columns the first time the script runs. The original `scripts/eta.py` commands and historical records remain available. Legacy timers lack frozen forecasts and pause information and are excluded from the prospective trial. No account or upload is required.
 
 Use `python3 scripts/pilot.py --help` for CLI operations. Use `python3 -m unittest discover -s tests` to run the trial regression tests.

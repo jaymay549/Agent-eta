@@ -139,6 +139,25 @@ class TrialTest(unittest.TestCase):
         self.assertEqual(self.act("show", key)["status"], "abandoned")
         self.assertEqual(self.act("week")["started"], 0)
 
+    def test_scope_change_before_begin_closes_the_quote_without_starting(self):
+        key = self.quote()["id"]
+        with self.assertRaises(ValueError):
+            self.act("close", key, "--outcome", "success", "--note", "never started")
+        result = self.act("close", key, "--outcome", "scope-changed", "--note", "scope grew before build")
+        self.assertFalse(result["started"])
+        self.assertEqual(self.act("show", key)["status"], "scope-changed")
+        self.assertEqual(self.act("week")["started"], 0)
+        self.assertIsNone(self.quote()["minutes"]["history"])
+
+    def test_week_rows_name_the_project_and_work_shape(self):
+        key = self.quote()["id"]
+        self.act("begin", key)
+        self.clock += 600
+        self.act("close", key, "--outcome", "success", "--note", "checks passed")
+        row = self.act("week")["tasks"][0]
+        self.assertEqual((row["project"], row["category"], row["shape"]),
+                         ("store", "feature", "extend"))
+
     def test_installed_entrypoint_and_legacy_database(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, AGENT_ETA_DB=str(Path(tmp) / "history.sqlite3"))

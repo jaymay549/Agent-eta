@@ -113,7 +113,8 @@ def change(db, a, now):
         db.execute("UPDATE eta_trial SET away=away+?, paused=NULL WHERE id=?", (now-r["paused"], a.id))
     elif a.cmd == "checkpoint" and state in ("running", "paused"):
         db.execute("INSERT INTO eta_checkpoint VALUES (?,?,?,?)", (a.id, now, a.remaining, a.reason))
-    elif a.cmd == "close" and state == "quoted" and a.outcome == "abandoned":
+    elif a.cmd == "close" and state == "quoted" and a.outcome in ("abandoned", "scope-changed"):
+        # A quote that never started: declined, or its scope changed before any work.
         db.execute("UPDATE eta_trial SET ended=?, outcome=?, verification=? WHERE id=?",
                    (now, a.outcome, a.note, a.id))
         return dict(id=a.id, outcome=a.outcome, started=False)
@@ -191,7 +192,9 @@ def report(db, a, now):
     return dict(days=a.days, started=len(rows), outcomes=statuses, methods=methods,
                 history_model_comparison_on_same_tasks=model_comparison,
                 adjusted_range=dict(inside=sum(hits), verified=len(hits)),
-                tasks=[dict(id=r["id"], title=r["title"], model=r["model"], effort=r["effort"],
+                tasks=[dict(id=r["id"], title=r["title"], project=r["project"],
+                            category=r["category"], shape=r["shape"],
+                            model=r["model"], effort=r["effort"],
                             outcome=status(r), budget=r["budget"], session_minutes=elapsed(r,now),
                             wall_minutes=((r["ended"] or now)-r["started"])/60,
                             predictions=f["minutes"], basis=f["basis"], note=r["verification"])

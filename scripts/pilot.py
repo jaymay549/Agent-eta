@@ -120,9 +120,24 @@ def change(db, a, now):
     elif a.cmd == "close" and state in ("running", "paused"):
         if not a.note.strip():
             raise ValueError("supply verification or a reason for the outcome")
+        note = a.note
+        if getattr(a, "actual_minutes", None) is not None:
+            # The timer missed the work (e.g. it continued in another session),
+            # but the duration was measured some other way. Store it as the
+            # session time by setting `away` to the rest of the wall time.
+            wall = (now - r["started"]) / 60
+            if a.actual_minutes > wall:
+                raise ValueError(f"actual minutes exceed wall time since begin ({wall:.1f})")
+            db.execute("UPDATE eta_trial SET ended=?, away=?, paused=NULL, outcome=?, verification=? WHERE id=?",
+                       (now, (wall - a.actual_minutes) * 60, a.outcome,
+                        f"[actual measured outside the timer: {a.actual_minutes:g} min] {note}", a.id))
+            r = db.execute("SELECT * FROM eta_trial WHERE id=?", (a.id,)).fetchone()
+            return dict(id=a.id, outcome=a.outcome, session_minutes=round(elapsed(r, now), 2),
+                        wall_minutes=round(wall, 2), measured_outside_timer=True,
+                        predicted_minutes=json.loads(r["forecast"])["minutes"]["adjusted"])
         extra = now-r["paused"] if state == "paused" else 0
         db.execute("UPDATE eta_trial SET ended=?, away=away+?, paused=NULL, outcome=?, verification=? WHERE id=?",
-                   (now, extra, a.outcome, a.note, a.id))
+                   (now, extra, a.outcome, note, a.id))
         return dict(id=a.id, outcome=a.outcome, session_minutes=round(elapsed(r, now), 2),
                     wall_minutes=round((now-r["started"])/60, 2),
                     predicted_minutes=json.loads(r["forecast"])["minutes"]["adjusted"])
@@ -203,6 +218,8 @@ def parser():
         if key=="close":
             cmd.add_argument("--outcome",choices=("success","failed","abandoned","scope-changed","unmeasured"),required=True)
             cmd.add_argument("--note",required=True)
+            cmd.add_argument("--actual-minutes",type=positive,
+                             help="session minutes measured outside the timer (timer missed the work)")
         if key=="checkpoint":
             cmd.add_argument("--remaining",type=positive,required=True)
             cmd.add_argument("--reason",required=True)

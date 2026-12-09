@@ -10,7 +10,7 @@ Install this folder as `agent-eta` in your Codex skills directory, including `SK
 - “Use $agent-eta to estimate this change. I only want the estimate.”
 - “Use $agent-eta to review my last week. Which method worked best?”
 
-The skill records a quote before starting the clock. It tracks a focused session through verification and separately reports elapsed wall time. The week command compares tasks started within the previous seven days, as of the moment it is run. The skill runs when invoked. You can also use its CLI directly, from any repo:
+The skill checks `open` first and continues a matching pending, running or paused task, so the same work is never quoted twice. Otherwise it records a quote before starting the clock. It tracks a focused session through verification and separately reports elapsed wall time. The week command compares tasks started within the previous seven days, as of the moment it is run. The skill runs when invoked. You can also use its CLI directly, from any repo:
 
 ```sh
 python3 ~/.codex/skills/agent-eta/scripts/pilot.py open
@@ -25,7 +25,7 @@ Two independent baselines use the median successful session duration for a match
 
 The adjusted estimate corrects the inspected midpoint and both range endpoints using historical ratios of actual minutes to inspected minutes in the model-specific cohort. It applies the median log ratio with weight n/(n+4), shrinking toward a neutral correction on thin history. Four neutral observations and the cohort rules are provisional design choices. The report directly compares adjusted vs. unadjusted estimates. Calibration uses prior verified successes only. Failed, abandoned, and overdue unfinished tasks count as missed budgets in the report. Unresolved cases still within budget, tasks with unreliable timing, and changed-scope tasks are excluded from budget scoring. Missing baselines stay missing. Timing accuracy uses verified completions and each baseline is paired with the adjusted method on the same available cases.
 
-The stored budget is available session minutes. Leaving a task aside pauses that clock only if the pause was recorded. Wall time always includes breaks. A model switch starts a new forecast for remaining work. Baseline scores describe the observed mix of tasks and cannot establish a causal model speed difference.
+The stored budget is available session minutes. Leaving a task aside pauses that clock only if the pause was recorded. Wall time always includes breaks. If the timer missed the work but the duration is known from another reliable record (for example, the work continued in another session), `close ID --actual-minutes N` stores N as the session time and marks the note as measured outside the timer; N cannot exceed the wall time since `begin`. A model switch starts a new forecast for remaining work. Baseline scores describe the observed mix of tasks and cannot establish a causal model speed difference.
 
 ## Storage and compatibility
 

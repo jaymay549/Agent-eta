@@ -65,6 +65,23 @@ class TrialTest(unittest.TestCase):
         self.assertGreater(next_run["minutes"]["adjusted"], 20)
         self.assertLess(next_run["minutes"]["adjusted"], 23)
 
+    def test_close_with_actual_minutes_measured_outside_timer(self):
+        key = self.quote()["id"]
+        self.act("begin", key)
+        self.clock += 6
+        self.act("pause", key)
+        self.clock += 1200
+        with self.assertRaises(ValueError):
+            self.act("close", key, "--outcome", "success", "--note", "x", "--actual-minutes", "25")
+        result = self.act("close", key, "--outcome", "success", "--note", "done in session B",
+                          "--actual-minutes", "16.5")
+        self.assertEqual(result["session_minutes"], 16.5)
+        self.assertTrue(result["measured_outside_timer"])
+        shown = self.act("show", key)
+        self.assertEqual(shown["status"], "success")
+        self.assertIn("measured outside the timer", shown["task"]["verification"])
+        self.assertEqual(self.quote()["model_setting_matches"], 1)
+
     def test_deadline_scoring_and_matched_cohorts(self):
         for outcome in ("success", "failed", "abandoned", "scope-changed", None):
             key = self.quote()["id"]

@@ -89,6 +89,43 @@ class TrialTest(unittest.TestCase):
         self.assertEqual(three["correction_observations"], 3)
         self.assertAlmostEqual(three["minutes"]["adjusted"], 20 * 0.25 ** 0.75)
 
+    def test_range_widens_to_where_earlier_runs_landed(self):
+        first = self.quote()
+        self.assertEqual(first["planning_range_minutes"], [5, 40])  # nothing to go on: as given
+        self.assertIsNone(first["earlier_runs_landed_at_share_of_midpoint"])
+        self.finish(5)   # a quarter of the midpoint
+        self.finish(60)  # three times the midpoint
+        both = self.quote()
+        factor = 0.75 ** (1 / 3)
+        self.assertAlmostEqual(both["minutes"]["adjusted"], 20 * factor)
+        self.assertEqual(both["earlier_runs_landed_at_share_of_midpoint"], [0.25, 3])
+        low, high = both["planning_range_minutes"]
+        self.assertAlmostEqual(low, 20 * 0.25 * 2 / 3)   # below the corrected low end
+        self.assertAlmostEqual(high, 20 * 3 * 3 / 2)     # above the corrected high end
+        self.assertAlmostEqual(both["inspected_range_corrected_minutes"][0], 5 * factor)
+        self.assertLess(low, 5 * factor)
+        self.assertGreater(high, 40 * factor)
+
+    def test_range_only_widens_and_narrows_as_runs_agree(self):
+        for _ in range(9):
+            self.finish(20)  # every run lands on its midpoint
+        steady = self.quote()
+        self.assertAlmostEqual(steady["correction_factor"], 1)
+        self.assertEqual(steady["planning_range_minutes"], [5, 40])  # the inspected range already covers it
+        self.assertLessEqual(steady["planning_range_minutes"][0], steady["minutes"]["adjusted"])
+        self.assertGreaterEqual(steady["planning_range_minutes"][1], steady["minutes"]["adjusted"])
+
+    def test_week_says_which_side_the_range_missed_on(self):
+        self.finish(2)    # under the 5-minute low end
+        self.clock += 1
+        self.act("recalibrate", "--note", "keep the next range as given")
+        self.finish(50)   # over the 40-minute high end
+        self.clock += 1
+        self.act("recalibrate", "--note", "and the next")
+        self.finish(20)
+        self.assertEqual(self.act("week")["adjusted_range"],
+                         dict(inside=1, verified=3, below=1, above=1))
+
     def test_same_model_runs_win_over_other_models(self):
         self.finish(5, "B")
         self.finish(5, "B")
@@ -230,6 +267,11 @@ class TrialTest(unittest.TestCase):
                 output = subprocess.check_output([sys.executable,str(SCRIPTS/script),*args],
                                                  cwd=tmp,env=env)
                 return json.loads(output)
+            empty = run("pilot.py","calibration")
+            self.assertEqual((empty["exists"], empty["notes"]), (False, None))
+            self.assertEqual(Path(empty["path"]), Path(tmp) / "calibration.md")
+            Path(empty["path"]).write_text("Midpoints ran high.\n", encoding="utf-8")
+            self.assertEqual(run("pilot.py","calibration")["notes"], "Midpoints ran high.\n")
             task = run("eta.py","start","existing timer")
             self.assertEqual(run("pilot.py","week")["started"],0)
             self.assertEqual(run("eta.py","finish",task["id"])["outcome"],"success")

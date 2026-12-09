@@ -57,7 +57,9 @@ def ratio_epoch(db):
 
 
 def correction(db, a, cohort, same, now):
-    """Multiplicative bias of past inspected midpoints: (factor, source, observations).
+    """Multiplicative bias of past inspected midpoints: (factor, source, observations, span).
+
+    `span` is the lowest and highest ratio of actual to midpoint among those runs.
 
     Uses same-model ratios when there are any, else ratios from every model in the
     cohort, else ratios from any category and shape on this host. Only tasks quoted
@@ -74,8 +76,24 @@ def correction(db, a, cohort, same, now):
                   if r["created"] >= epoch and elapsed(r, now) > 0]
         if ratios:
             n = len(ratios)
-            return math.exp(statistics.median(map(math.log, ratios)) * n / (n + neutral)), source, n
-    return 1.0, None, 0
+            return (math.exp(statistics.median(map(math.log, ratios)) * n / (n + neutral)), source, n,
+                    [min(ratios), max(ratios)])
+    return 1.0, None, 0, None
+
+
+def planning_range(a, factor, n, span):
+    """The inspected range, corrected, then widened to where earlier runs landed.
+
+    The corrected range alone moves only as far as the shrunk midpoint does, so it
+    sat above every actual in the first review. Earlier runs landed between
+    span[0] and span[1] of their midpoints; a new run falls outside the n seen
+    about 2 times in n+1, so fewer runs widen the range further.
+    """
+    low, high = a.low * factor, a.high * factor
+    if span:
+        low = min(low, a.mid * span[0] * n / (n + 1))
+        high = max(high, a.mid * span[1] * (n + 1) / n)
+    return [low, high]
 
 
 def recalibrate(db, a, now):
@@ -104,11 +122,13 @@ def forecast(db, a, now):
         return median([elapsed(r, now) for r in group])
     # Shrink the observed multiplicative bias toward 1. The report compares the
     # result with the unadjusted estimate on the same tasks.
-    factor, source, ratios = correction(db, a, cohort, same, now)
+    factor, source, ratios, span = correction(db, a, cohort, same, now)
     return {
         "minutes": dict(ordinary=a.ordinary, history=timing(cohort),
                         model_history=timing(same), inspected=a.mid, adjusted=a.mid * factor),
-        "planning_range_minutes": [a.low * factor, a.high * factor],
+        "planning_range_minutes": planning_range(a, factor, ratios, span),
+        "inspected_range_corrected_minutes": [a.low * factor, a.high * factor],
+        "earlier_runs_landed_at_share_of_midpoint": span,
         "basis": "local timing correction" if ratios else "repo-informed judgment",
         "history_scope": "same project" if local else "across projects",
         "comparable_successes": len(cohort), "model_setting_matches": len(same),
@@ -227,14 +247,16 @@ def report(db, a, now):
     model_cases = [(r,f) for r,f in cases if f["minutes"]["model_history"] is not None]
     model_comparison = {name: score(model_cases, name, now)
                         for name in ("history", "model_history")}
-    hits = []
+    hits, below, above = [], 0, 0
     for r, f in cases:
         if r["outcome"] == "success":
             lo, hi = f["planning_range_minutes"]
             hits.append(lo <= elapsed(r, now) <= hi)
+            below += elapsed(r, now) < lo
+            above += elapsed(r, now) > hi
     return dict(days=a.days, started=len(rows), outcomes=statuses, methods=methods,
                 history_model_comparison_on_same_tasks=model_comparison,
-                adjusted_range=dict(inside=sum(hits), verified=len(hits)),
+                adjusted_range=dict(inside=sum(hits), verified=len(hits), below=below, above=above),
                 tasks=[dict(id=r["id"], title=r["title"], project=r["project"],
                             category=r["category"], shape=r["shape"],
                             model=r["model"], effort=r["effort"],
@@ -270,6 +292,7 @@ def parser():
             cmd.add_argument("--remaining",type=positive,required=True)
             cmd.add_argument("--reason",required=True)
     commands.add_parser("open", help="list pending and active task IDs")
+    commands.add_parser("calibration", help="print this machine's calibration notes and where they are kept")
     reset = commands.add_parser("recalibrate", help="stop correcting new quotes with ratios from earlier "
                                 "tasks, after a change in how estimates are made")
     reset.add_argument("--note", required=True)
@@ -284,6 +307,13 @@ def main():
     path = Path(os.getenv("AGENT_ETA_DB", "~/.agent-eta/history.sqlite3")).expanduser()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        if a.cmd == "calibration":
+            # What reviews on this machine found. Kept beside the history, never in the skill,
+            # so one person's numbers are not handed to everyone who installs it.
+            notes = path.parent / "calibration.md"
+            print(json.dumps(dict(path=str(notes), exists=notes.is_file(),
+                                  notes=notes.read_text(encoding="utf-8") if notes.is_file() else None), indent=2))
+            return
         with sqlite3.connect(path, timeout=10) as db:
             db.row_factory = sqlite3.Row
             db.executescript(SCHEMA)

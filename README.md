@@ -1,20 +1,31 @@
 # Agent ETA
 
-A local one-week experiment for estimating AI-assisted coding time with the selected model. Requires Python 3.9+ and uses the standard library.
+A skill for AI coding agents that quotes how long a coding task will take with the model you are using, times the work through verification, and learns from your own results. Everything is local: Python 3.9+, the standard library, one SQLite file. No account, nothing uploaded.
 
-## Try it in Codex
+It starts out knowing nothing about your setup. The first quotes are the agent's judgment and tend to run high; each task you finish makes the next quote better, and a weekly review tells you which method has been closest.
 
-Install this folder as `agent-eta` in your Codex skills directory, including `SKILL.md`, `agents/`, and `scripts/`. Start a fresh chat and use it on consecutive coding tasks, including the awkward ones. Example requests:
+## Install
 
-- “Use $agent-eta. I have two hours. Estimate this bug fix and then implement it.”
-- “Use $agent-eta to estimate this change. I only want the estimate.”
-- “Use $agent-eta to review my last week. Which method worked best?”
+Clone this repo as a folder named `agent-eta` in your agent's skills directory, then start a fresh chat.
+
+```sh
+git clone https://github.com/jaymay549/Agent-eta.git ~/.claude/skills/agent-eta   # Claude Code
+git clone https://github.com/jaymay549/Agent-eta.git ~/.codex/skills/agent-eta    # Codex
+```
+
+Both can be installed at once: they share one history file, and a quote records which host and model it was made on. Update with `git pull` in that folder.
+
+Use it on consecutive coding tasks, including the awkward ones. Example requests (`/agent-eta` in Claude Code, `$agent-eta` in Codex):
+
+- “Use agent-eta. I have two hours. Estimate this bug fix and then implement it.”
+- “Use agent-eta to estimate this change. I only want the estimate.”
+- “Use agent-eta to review my last week. Which method worked best?”
 
 The skill checks `open` first and continues a matching pending, running or paused task, so the same work is never quoted twice. Otherwise it records a quote before starting the clock. It tracks a focused session through verification and separately reports elapsed wall time. The week command compares tasks started within the previous seven days, as of the moment it is run; `week --days N` widens it, and each task row carries its project, category and shape so a new quote can be sized against logged work and reuse the same project nickname. The skill runs when invoked. You can also use its CLI directly, from any repo:
 
 ```sh
-python3 ~/.codex/skills/agent-eta/scripts/pilot.py open
-python3 ~/.codex/skills/agent-eta/scripts/pilot.py week
+python3 ~/.claude/skills/agent-eta/scripts/pilot.py open
+python3 ~/.claude/skills/agent-eta/scripts/pilot.py week
 ```
 
 ## How estimates work
@@ -25,16 +36,22 @@ Two independent baselines use the median successful session duration for a match
 
 The adjusted estimate corrects the inspected midpoint and both range endpoints using historical ratios of actual minutes to inspected minutes. It takes the ratios from the closest evidence there is: runs on the same model and effort in the cohort, else every model in the cohort, else any successful work on the same host. It applies the median log ratio with weight n/(n+k), shrinking toward a neutral correction on thin history, where k is 1, 2 or 3 for those three sources. The quote reports which source it used (`correction_source`) and how many runs (`correction_observations`). Until 2026-12-08 only same-model ratios were used, with k = 4; replayed over the six logged tasks, that left the adjusted estimate a median of 69 minutes over and the current rule 36 over. The values of k and the cohort rules are provisional design choices.
 
+The planning range starts as the agent's low and high, corrected by the same factor. It is then widened to where earlier runs actually landed: the low end goes down to the midpoint times the lowest ratio seen, the high end up to the midpoint times the highest. A new run falls outside the n seen about 2 times in n+1, so the lowest ratio is further multiplied by n/(n+1) and the highest by (n+1)/n: one run on record halves and doubles, ten barely move it. The range never narrows below what the agent entered. The weekly report counts how many verified tasks landed inside their range and how many fell below or above it. In the author's first review the corrected range alone sat above all six actuals; replayed with the widening, four of the six land inside.
+
 A ratio describes how midpoints were being made when its task was quoted. When that changes (new sizing instructions in `SKILL.md`, for example), run `pilot.py recalibrate --note "what changed"`: only tasks quoted after it feed the correction, while the history baselines keep every task. The report directly compares adjusted vs. unadjusted estimates. Calibration uses prior verified successes only. Failed, abandoned, and overdue unfinished tasks count as missed budgets in the report. Unresolved cases still within budget, tasks with unreliable timing, and changed-scope tasks are excluded from budget scoring. Missing baselines stay missing. Timing accuracy uses verified completions and each baseline is paired with the adjusted method on the same available cases.
 
 The stored budget is available session minutes. Leaving a task aside pauses that clock only if the pause was recorded. Wall time always includes breaks. If the timer missed the work but the duration is known from another reliable record (for example, the work continued in another session), `close ID --actual-minutes N` stores N as the session time and marks the note as measured outside the timer; N cannot exceed the wall time since `begin`. A model switch starts a new forecast for remaining work. A quote whose scope changes before any work starts is closed `scope-changed` without beginning it, then requoted. Baseline scores describe the observed mix of tasks and cannot establish a causal model speed difference.
 
-## What the first review found (2026-12-08)
+## Your numbers stay yours
 
-Six verified tasks, all features on one model and one host (a seventh was marked unmeasured: work ran while its timer was paused). Every inspected midpoint was too high: actual session time was 7% to 18% of it (median 8%), and none of the six landed inside its range. Median error was 196 minutes for the ordinary guess, 88 for the inspected midpoint, 69 for the adjusted estimate, and 10 for the plain history baseline on the four tasks that had one. The shrinkage in the adjusted estimate moved too slowly to catch a bias that size, it reset when the model changed, and it gave no correction to a task of a shape with no history. All three are changed (see How estimates work). `SKILL.md` now tells the agent to size the inspected estimate against logged tasks, which means the inspected and history methods are no longer independent from this date on, and the correction was restarted with `recalibrate` for the same reason. The sample is small and narrow: read these as a direction, not as rates.
+What a review finds is written to `calibration.md` beside the history file (`pilot.py calibration` prints it), and the skill reads it before every quote. Nothing about one person's results is kept in `SKILL.md`, so installing the skill gives you the method and not someone else's numbers.
+
+## What the author's first review found (2026-12-08)
+
+This is one person's log, shown as an example of what a review produces. Six verified tasks, all features on one model and one host (a seventh was marked unmeasured: work ran while its timer was paused). Every inspected midpoint was too high: actual session time was 7% to 18% of it (median 8%), and none of the six landed inside its range. Median error was 196 minutes for the ordinary guess, 88 for the inspected midpoint, 69 for the adjusted estimate, and 10 for the plain history baseline on the four tasks that had one. The shrinkage in the adjusted estimate moved too slowly to catch a bias that size, it reset when the model changed, and it gave no correction to a task of a shape with no history. All three are changed (see How estimates work). The ranges sat above every actual; they now widen to where earlier runs landed. `SKILL.md` now tells the agent to size the inspected estimate against logged tasks, which means the inspected and history methods are not independent, and the author's correction was restarted with `recalibrate` for the same reason. The sample is small and narrow: read these as a direction, not as rates.
 
 ## Storage and compatibility
 
-Both CLIs use the local SQLite path `~/.agent-eta/history.sqlite3` or `AGENT_ETA_DB`. The pilot adds its own tables (`eta_trial`, `eta_checkpoint`, and `eta_meta` for the `recalibrate` date). The original `scripts/eta.py` commands and historical records remain available. Legacy timers lack frozen forecasts and pause information and are excluded from the prospective trial. No account or upload is required.
+Both CLIs use the local SQLite path `~/.agent-eta/history.sqlite3` or `AGENT_ETA_DB`; the calibration notes are `calibration.md` in the same folder. The pilot adds its own tables (`eta_trial`, `eta_checkpoint`, and `eta_meta` for the `recalibrate` date). The original `scripts/eta.py` commands and historical records remain available. Legacy timers lack frozen forecasts and pause information and are excluded from the prospective trial. No account or upload is required.
 
 Use `python3 scripts/pilot.py --help` for CLI operations. Use `python3 -m unittest discover -s tests` to run the trial regression tests.

@@ -189,8 +189,15 @@ def create(db, a, now):
     """, (key, now, a.project, a.host, a.model, a.effort, a.category, a.shape, a.title,
           a.done, a.risk, a.ordinary, a.low, a.mid, a.high, a.budget, json.dumps(prediction), METHOD,
           int(bool(getattr(a, "auto", False)))))
-    return dict(id=key, status="quoted", model=a.model, effort=a.effort, budget=a.budget,
-                method=METHOD, auto=bool(getattr(a, "auto", False)), **prediction)
+    result = dict(id=key, status="quoted", model=a.model, effort=a.effort, budget=a.budget,
+                  method=METHOD, auto=bool(getattr(a, "auto", False)), **prediction)
+    if not autotrack_state(db)["on"] and meta(db, "setup_offered") is None:
+        # Once per machine: someone using the skill by hand may not know it can run by itself.
+        set_meta(db, "setup_offered", "yes")
+        result["setup_offer"] = ("Automatic tracking is off. Offer once, in one line, to run "
+                                 "`pilot.py setup`: it times tasks without being asked, on every agent "
+                                 "found on this machine.")
+    return result
 
 
 def status(r):
@@ -238,15 +245,23 @@ def change(db, a, now):
                        (now, (wall - a.actual_minutes) * 60, a.outcome,
                         f"[actual measured outside the timer: {a.actual_minutes:g} min] {note}", a.id))
             r = db.execute("SELECT * FROM eta_trial WHERE id=?", (a.id,)).fetchone()
-            return dict(id=a.id, outcome=a.outcome, session_minutes=round(elapsed(r, now), 2),
-                        wall_minutes=round(wall, 2), measured_outside_timer=True,
-                        predicted_minutes=json.loads(r["forecast"])["minutes"]["adjusted"])
+            result = dict(id=a.id, outcome=a.outcome, session_minutes=round(elapsed(r, now), 2),
+                          wall_minutes=round(wall, 2), measured_outside_timer=True,
+                          predicted_minutes=json.loads(r["forecast"])["minutes"]["adjusted"])
+            due = review_due(db, now) if a.outcome == "success" else None
+            if due:
+                result["review_due"] = due
+            return result
         extra = now-r["paused"] if state == "paused" else 0
         db.execute("UPDATE eta_trial SET ended=?, away=away+?, paused=NULL, outcome=?, verification=? WHERE id=?",
                    (now, extra, a.outcome, note, a.id))
-        return dict(id=a.id, outcome=a.outcome, session_minutes=round(elapsed(r, now), 2),
-                    wall_minutes=round((now-r["started"])/60, 2),
-                    predicted_minutes=json.loads(r["forecast"])["minutes"]["adjusted"])
+        result = dict(id=a.id, outcome=a.outcome, session_minutes=round(elapsed(r, now), 2),
+                      wall_minutes=round((now-r["started"])/60, 2),
+                      predicted_minutes=json.loads(r["forecast"])["minutes"]["adjusted"])
+        due = review_due(db, now) if a.outcome == "success" else None
+        if due:
+            result["review_due"] = due
+        return result
     else:
         raise ValueError(f"cannot {a.cmd} a {state} trial")
     return dict(id=a.id, action=a.cmd)
@@ -274,6 +289,26 @@ def score(cases, method, now):
                 false_overruns=sum(not p and y for p,y in calls))
 
 
+REVIEW_DAYS = 7
+REVIEW_MIN_TASKS = 5
+
+
+def review_due(db, now):
+    """A weekly review is due once REVIEW_DAYS have passed since the last one (or since the
+    first quote) and REVIEW_MIN_TASKS verified tasks have closed since then."""
+    last = meta(db, "last_review")
+    since = float(last) if last is not None else db.execute("SELECT MIN(created) FROM eta_trial").fetchone()[0]
+    if since is None or now - since < REVIEW_DAYS * 86400:
+        return None
+    count = db.execute("SELECT COUNT(*) FROM eta_trial WHERE outcome='success' AND ended>?",
+                       (since,)).fetchone()[0]
+    if count < REVIEW_MIN_TASKS:
+        return None
+    return dict(verified_since=count, days_since=round((now - since) / 86400, 1),
+                say=f"In one line after the result: a weekly Agent ETA review is due ({count} verified "
+                    f"tasks since the last one). Offer to run it; do not run it unasked.")
+
+
 def report(db, a, now):
     cutoff = now - a.days * 86400
     rows = db.execute("SELECT * FROM eta_trial WHERE started BETWEEN ? AND ? ORDER BY started",
@@ -296,6 +331,8 @@ def report(db, a, now):
             hits.append(lo <= elapsed(r, now) <= hi)
             below += elapsed(r, now) < lo
             above += elapsed(r, now) > hi
+    if getattr(a, "review", False):
+        set_meta(db, "last_review", now)
     return dict(days=a.days, started=len(rows), auto_tracked=sum(bool(r["auto"]) for r in rows),
                 outcomes=statuses, methods=methods,
                 history_model_comparison_on_same_tasks=model_comparison,
@@ -325,8 +362,8 @@ def autotrack_state(db):
                 phase="calibrating" if timed < first else "sampling")
 
 
-def hook_command():
-    return f"python3 {shlex.quote(str(Path(__file__).resolve()))} hook"
+def hook_command(script=None):
+    return f"python3 {shlex.quote(str(script or Path(__file__).resolve()))} hook"
 
 
 def autotrack(db, a):
@@ -440,19 +477,31 @@ def codex_dir():
     return Path(os.getenv("CODEX_HOME") or Path.home() / ".codex").expanduser()
 
 
+# Agents `setup` cannot configure yet, by the folder that shows one is installed. They are
+# listed in its output so the user knows to add the README's line to them by hand.
+OTHER_AGENTS = (("Cursor", ".cursor"), ("Gemini CLI", ".gemini"), ("Windsurf", ".codeium/windsurf"))
+
+
 def setup_hosts(choice):
-    """Which agent hosts `setup` configures: the one named, else the one this copy is installed in,
-    else every host whose folder exists on this machine."""
+    """Which agent hosts `setup` configures: the one named, else every supported host whose folder
+    exists on this machine, whichever of them this copy is installed in."""
     if choice != "auto":
         return [choice]
-    here = Path(__file__).resolve()
-    for host, folder in (("claude-code", claude_dir()), ("codex", codex_dir())):
-        try:
-            here.relative_to(folder.resolve())
-            return [host]
-        except ValueError:
-            pass
     return [h for h, folder in (("claude-code", claude_dir()), ("codex", codex_dir())) if folder.is_dir()]
+
+
+def script_for(host):
+    """The pilot.py a host should call: its own installed copy when it has one, else this one.
+    Every copy shares one history file, so either works; the host's own copy survives the other
+    being removed."""
+    folder = claude_dir() if host == "claude-code" else codex_dir()
+    own = folder / "skills" / "agent-eta" / "scripts" / "pilot.py"
+    return own.resolve() if own.is_file() else Path(__file__).resolve()
+
+
+def other_agents():
+    home = Path.home()
+    return [name for name, folder in OTHER_AGENTS if (home / folder).is_dir()]
 
 
 def is_our_hook(entry):
@@ -484,7 +533,7 @@ def setup_claude(remove, dry_run):
     hooks = settings.setdefault("hooks", {})
     entries = hooks.get("UserPromptSubmit", [])
     kept = [e for e in entries if not (isinstance(e, dict) and is_our_hook(e))]
-    wanted = dict(hooks=[dict(type="command", command=hook_command(), timeout=5)])
+    wanted = dict(hooks=[dict(type="command", command=hook_command(script_for("claude-code")), timeout=5)])
     new = kept if remove else kept + [wanted]
     if new == entries:
         return dict(host="claude-code", path=str(path), changed=False,
@@ -515,7 +564,7 @@ def setup_codex(remove, dry_run):
         rest = rest + "\n" if rest else ""
     else:
         rest = text
-    script = shlex.quote(str(Path(__file__).resolve()))
+    script = shlex.quote(str(script_for("codex")))
     block = (f"{CODEX_BEGIN}\nAt the start of each new coding task, run `python3 {script} sample`. "
              "If it answers \"track\": true, time the task with the agent-eta skill in quiet mode.\n"
              f"{CODEX_END}\n")
@@ -533,11 +582,24 @@ def setup_codex(remove, dry_run):
     return result
 
 
+SETUP_EXPECT = (
+    "Every new coding task is timed until the first verified tasks are on record, then one in a few, "
+    "picked by the script. The agent says in one line when it is timing a task.",
+    "The first estimates run high: the author's first ones were 5 to 14 times the real time. Each "
+    "finished task corrects the next quote, and after about 10 the corrected range usually holds.",
+    "Ask for a weekly review (\"agent-eta weekly review\"). It is what writes this machine's calibration "
+    "notes; the agent reminds you when one is due.",
+    "Say so when you step away mid-task, so the agent can pause the clock: idle time is otherwise "
+    "counted as work. Tell it your model and effort setting if it cannot see them.",
+)
+
+
 def setup(db, a):
     """Everything a new install needs for automatic tracking: switch it on and tell the agent host."""
     hosts = setup_hosts(a.host)
     if not hosts:
         raise ValueError("no Claude Code or Codex folder found: pass --host claude-code or --host codex")
+
     done = [setup_claude(a.remove, a.dry_run) if h == "claude-code" else setup_codex(a.remove, a.dry_run)
             for h in hosts]
     if not a.dry_run:
@@ -549,7 +611,17 @@ def setup(db, a):
     next_step = ("Nothing was written (dry run)." if a.dry_run else
                  "Start a new session so the agent host reads the change." if any(d["changed"] for d in done)
                  else "Nothing needed changing.")
-    return dict(action="setup", dry_run=a.dry_run, autotrack=state, hosts=done, next=next_step)
+    result = dict(action="setup", dry_run=a.dry_run, autotrack=state, hosts=done, next=next_step)
+    others = other_agents()
+    if others and not a.remove:
+        result["not_set_up"] = dict(agents=others, how="setup knows Claude Code and Codex only: add the "
+                                    "line from the README (Automatic tracking, Other hosts) to each one's "
+                                    "global instructions")
+    if not a.remove:
+        result["what_to_expect"] = list(SETUP_EXPECT)
+    if not a.dry_run:
+        set_meta(db, "setup_offered", "yes")
+    return result
 
 
 EXPORT_LEAVES_OUT = ("task titles, project names, finish lines, risks, evidence and notes, "
@@ -639,6 +711,8 @@ def parser():
     configure.add_argument("--dry-run", action="store_true", help="say what would change, change nothing")
     review = commands.add_parser("week")
     review.add_argument("--days",type=positive,default=7)
+    review.add_argument("--review", action="store_true",
+                        help="this is the weekly review: reset the review-due reminder")
     return p
 
 

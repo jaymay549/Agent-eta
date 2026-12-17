@@ -20,7 +20,15 @@ python3 ~/.claude/skills/agent-eta/scripts/pilot.py setup   # Claude Code
 python3 ~/.codex/skills/agent-eta/scripts/pilot.py setup    # Codex
 ```
 
-`setup` turns tracking on and tells the agent host to ask the script on every prompt: for Claude Code it adds a hook to `~/.claude/settings.json`, for Codex a marked block in `~/.codex/AGENTS.md`. It keeps every other setting, saves the old file beside it (`*.agent-eta-backup`) before the first change, and running it again changes nothing. `--dry-run` shows what it would change, `--remove` undoes it, and `--first` / `--then-every` set the sampling (next section). It configures the host it is installed in; `--host claude-code` or `--host codex` picks one. Without `setup` the skill still works, but only on the tasks you ask it to time.
+`setup` turns tracking on and tells the agent host to ask the script on every prompt: for Claude Code it adds a hook to `~/.claude/settings.json`, for Codex a marked block in `~/.codex/AGENTS.md`. It keeps every other setting, saves the old file beside it (`*.agent-eta-backup`) before the first change, and running it again changes nothing. `--dry-run` shows what it would change, `--remove` undoes it, and `--first` / `--then-every` set the sampling (next section). One run sets up every supported agent it finds on the machine (Claude Code and Codex today), pointing each at its own installed copy when it has one; `--host claude-code` or `--host codex` limits it to one. It also names the other coding agents it finds but cannot set up yet (Cursor, Gemini CLI, Windsurf), so you know to add the line by hand (Automatic tracking, Other hosts), and prints what to expect in the first weeks. Without `setup` the skill still works, but only on the tasks you ask it to time; the first time it quotes a task with tracking off, the agent offers `setup` once.
+
+### The first weeks
+
+- The first estimates run high (the author's were 5 to 14 times the real time). Each finished task corrects the next quote; after about 10, the corrected range usually holds.
+- Every new coding task is timed until 20 are on record, then one in 5.
+- Run a weekly review (“Use agent-eta to review my last week”). It writes this machine's calibration notes, which every later quote reads. Once a week has passed and 5 tasks have finished since the last review, the agent mentions at the end of a timed task that one is due.
+- Say so when you step away from a task, so the agent can pause the clock: the timer cannot tell idle time from work. In the author's log no pause was ever recorded, and the longest outliers were probably idle time.
+- Tell the agent your model and effort setting if it cannot see them: without them, runs on different settings are pooled.
 
 Both can be installed at once: they share one history file, and a quote records which host and model it was made on. Update with `git pull` in that folder.
 
@@ -77,6 +85,7 @@ What to expect:
 - A task left open (the session ended first) is picked up next time. One untouched for 24 hours is closed by the script and kept out of the scores.
 - A `recalibrate`, or a skill update with a new method number, starts the every-task phase again, because the correction is starting again too.
 - The weekly report and the export mark each task `auto` or not, so tasks you chose to time can be told apart from the sample.
+- When a week has passed and 5 verified tasks have closed since the last review, closing a task reminds you once per tracked task until you run one. `week --review` marks the review done; a plain `week` (which the agent reads to size quotes) does not.
 
 ## How estimates work
 

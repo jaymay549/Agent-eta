@@ -35,6 +35,8 @@ class TrialTest(unittest.TestCase):
                 return pilot.export(self.db, self.clock)
             if a.cmd == "autotrack":
                 return pilot.autotrack(self.db, a)
+            if a.cmd == "setup":
+                return pilot.setup(self.db, a)
             return pilot.change(self.db, a, self.clock)
 
     def quote(self, model="A"):
@@ -420,7 +422,7 @@ class TrialTest(unittest.TestCase):
     def setup_home(self):
         home = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(home, ignore_errors=True))
-        env = {"CLAUDE_CONFIG_DIR": str(home / "claude"), "CODEX_HOME": str(home / "codex")}
+        env = {"CLAUDE_CONFIG_DIR": str(home / "claude"), "CODEX_HOME": str(home / "codex"), "HOME": str(home)}
         patcher = unittest.mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -496,6 +498,53 @@ class TrialTest(unittest.TestCase):
             os.environ["CLAUDE_CONFIG_DIR"] = str(claude / "missing")
             os.environ["CODEX_HOME"] = str(codex / "missing")
             self.run_setup()
+
+    def test_setup_configures_every_agent_found_and_lists_the_rest(self):
+        claude, codex = self.setup_home()
+        own = codex / "skills" / "agent-eta" / "scripts"
+        own.mkdir(parents=True)
+        (own / "pilot.py").write_text("")
+        claude.mkdir()
+        (claude.parent / ".cursor").mkdir()
+        result = self.run_setup()
+        self.assertEqual([h["host"] for h in result["hosts"]], ["claude-code", "codex"])
+        self.assertIn(str((own / "pilot.py").resolve()), (codex / "AGENTS.md").read_text())
+        command = json.loads((claude / "settings.json").read_text())["hooks"]["UserPromptSubmit"][0]["hooks"][0]
+        self.assertEqual(command["command"], pilot.hook_command())
+        self.assertEqual(result["not_set_up"]["agents"], ["Cursor"])
+        self.assertTrue(result["what_to_expect"])
+        self.assertNotIn("not_set_up", self.run_setup("--remove"))
+
+    def test_first_quote_offers_setup_once_while_tracking_is_off(self):
+        self.assertIn("setup_offer", self.quote())
+        self.assertNotIn("setup_offer", self.quote())
+        fresh = sqlite3.connect(":memory:")
+        fresh.row_factory = sqlite3.Row
+        fresh.executescript(pilot.SCHEMA)
+        self.db = fresh
+        self.act("autotrack", "on")
+        self.assertNotIn("setup_offer", self.quote())
+
+    def finish_one(self):
+        key = self.quote()["id"]
+        self.act("begin", key)
+        self.clock += 600
+        return self.act("close", key, "--outcome", "success", "--note", "ok")
+
+    def test_close_says_a_review_is_due_until_one_is_run(self):
+        for _ in range(4):
+            self.assertNotIn("review_due", self.finish_one())
+        self.clock += 7 * 86400
+        due = self.finish_one()["review_due"]
+        self.assertEqual(due["verified_since"], 5)
+        self.act("week", "--days", "90")
+        self.assertIn("review_due", self.finish_one())
+        self.act("week", "--review")
+        self.assertNotIn("review_due", self.finish_one())
+        for _ in range(5):
+            self.finish_one()
+        self.clock += 7 * 86400
+        self.assertIn("review_due", self.finish_one())
 
     def test_installed_entrypoint_and_legacy_database(self):
         with tempfile.TemporaryDirectory() as tmp:

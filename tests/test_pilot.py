@@ -609,6 +609,18 @@ class TrialTest(unittest.TestCase):
             json.dumps({"version": 2, "plugins": {"agent-eta@agent-eta": [{}]}}))
         self.assertTrue(pilot.claude_plugin_installed())
 
+    def test_plugin_manifests_agree_and_point_at_real_files(self):
+        root = Path(pilot.__file__).resolve().parents[1]
+        plugin = json.loads((root / ".claude-plugin" / "plugin.json").read_text())
+        market = json.loads((root / ".claude-plugin" / "marketplace.json").read_text())
+        entry = next(p for p in market["plugins"] if p["name"] == plugin["name"])
+        self.assertEqual(entry["version"], plugin["version"])
+        self.assertEqual(entry["source"], "./")
+        self.assertTrue((root / "SKILL.md").is_file())
+        hooks = json.loads((root / "hooks" / "hooks.json").read_text())
+        command = hooks["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+        self.assertIn("${CLAUDE_PLUGIN_ROOT}/scripts/pilot.py", command)
+
     def test_installed_entrypoint_and_legacy_database(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, AGENT_ETA_DB=str(Path(tmp) / "history.sqlite3"))

@@ -2,6 +2,8 @@
 
 A skill for AI coding agents that quotes how long a coding task will take with the model you are using, times the work through verification, and learns from your own results. Everything is local: Python 3.9+, the standard library, one SQLite file. No account, nothing uploaded.
 
+**Needs:** `python3` (3.9 or later) on your PATH. Works with Claude Code and Codex; other agents can use it by hand (Automatic tracking, Other hosts).
+
 It starts out knowing nothing about your setup. The first quotes are the agent's judgment and tend to run high; each task you finish makes the next quote better, and a weekly review tells you which method has been closest.
 
 ## Install
@@ -47,6 +49,8 @@ The skill checks `open` first and continues a matching pending, running or pause
 python3 ~/.claude/skills/agent-eta/scripts/pilot.py open
 python3 ~/.claude/skills/agent-eta/scripts/pilot.py week
 ```
+
+The commands in this README use the clone's path. With the plugin, the script lives in Claude Code's plugin cache under a folder named for the version, so the simplest way is to ask the agent ("show my Agent ETA week"); to run it yourself, find it with `ls ~/.claude/plugins/cache/agent-eta/agent-eta/*/scripts/pilot.py`.
 
 ## Automatic tracking
 
@@ -126,3 +130,17 @@ This is one person's log, shown as an example of what a review produces. Six ver
 Both CLIs use the local SQLite path `~/.agent-eta/history.sqlite3` or `AGENT_ETA_DB`; the calibration notes are `calibration.md` in the same folder. The pilot adds its own tables (`eta_trial`, `eta_checkpoint`, and `eta_meta` for the `recalibrate` date and the automatic-tracking settings). A history file from an earlier version gains the `method` and `auto` columns the first time the script runs. The original `scripts/eta.py` commands and historical records remain available. Legacy timers lack frozen forecasts and pause information and are excluded from the prospective trial. No account or upload is required.
 
 Use `python3 scripts/pilot.py --help` for CLI operations. Use `python3 -m unittest discover -s tests` to run the trial regression tests.
+
+## Uninstall
+
+- Plugin: `/plugin uninstall agent-eta`.
+- Clone: run `python3 <clone>/scripts/pilot.py setup --remove` (takes the hook and the Codex block back out), then delete the folder.
+- Your history stays in `~/.agent-eta` until you delete it.
+
+## Releasing (maintainers)
+
+Plugin users only receive a change when the version moves. In one commit: raise `version` in `.claude-plugin/plugin.json` and the matching entry in `.claude-plugin/marketplace.json` (a test checks they agree), then tag it with `claude plugin tag .` and push the tag. Raise `METHOD` in `scripts/pilot.py` too when `SKILL.md` changes how a task is sized.
+
+## License
+
+MIT. See `LICENSE`.

@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
@@ -410,6 +411,91 @@ class TrialTest(unittest.TestCase):
             self.assertEqual(out["hookEventName"], "UserPromptSubmit")
             self.assertIn("[agent-eta] Automatic tracking is on (calibrating: 0 of 20", out["additionalContext"])
             self.assertTrue(json.loads(run("sample"))["track"])
+
+    def run_setup(self, *args):
+        a = self.parser.parse_args(("setup",) + args)
+        with self.db:
+            return pilot.setup(self.db, a)
+
+    def setup_home(self):
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(home, ignore_errors=True))
+        env = {"CLAUDE_CONFIG_DIR": str(home / "claude"), "CODEX_HOME": str(home / "codex")}
+        patcher = unittest.mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return home / "claude", home / "codex"
+
+    def test_setup_adds_the_claude_hook_and_keeps_other_settings(self):
+        claude, _ = self.setup_home()
+        claude.mkdir()
+        other = {"type": "command", "command": "echo other"}
+        (claude / "settings.json").write_text(json.dumps(
+            {"model": "x", "hooks": {"UserPromptSubmit": [{"hooks": [other]}], "Stop": [{"hooks": [other]}]}}))
+        result = self.run_setup("--host", "claude-code", "--first", "10")
+        self.assertTrue(result["autotrack"]["on"])
+        self.assertEqual(result["autotrack"]["first"], 10)
+        self.assertEqual(result["hosts"][0]["state"], "hook added")
+        settings = json.loads((claude / "settings.json").read_text())
+        self.assertEqual(settings["model"], "x")
+        self.assertIn("Stop", settings["hooks"])
+        entries = settings["hooks"]["UserPromptSubmit"]
+        self.assertEqual(entries[0]["hooks"][0], other)
+        self.assertEqual(entries[1]["hooks"][0]["command"], pilot.hook_command())
+        self.assertTrue((claude / "settings.json.agent-eta-backup").is_file())
+        again = self.run_setup("--host", "claude-code")
+        self.assertFalse(again["hosts"][0]["changed"])
+        self.assertEqual(len(json.loads((claude / "settings.json").read_text())["hooks"]["UserPromptSubmit"]), 2)
+
+    def test_setup_replaces_an_old_hook_path_and_remove_undoes_it(self):
+        claude, _ = self.setup_home()
+        claude.mkdir()
+        old = {"hooks": [{"type": "command", "command": "python3 ~/old/Agent-eta/scripts/pilot.py hook"}]}
+        (claude / "settings.json").write_text(json.dumps({"hooks": {"UserPromptSubmit": [old]}}))
+        self.assertEqual(self.run_setup("--host", "claude-code")["hosts"][0]["state"], "hook updated")
+        entries = json.loads((claude / "settings.json").read_text())["hooks"]["UserPromptSubmit"]
+        self.assertEqual([e["hooks"][0]["command"] for e in entries], [pilot.hook_command()])
+        removed = self.run_setup("--host", "claude-code", "--remove")
+        self.assertEqual(removed["hosts"][0]["state"], "hook removed")
+        self.assertFalse(removed["autotrack"]["on"])
+        self.assertEqual(json.loads((claude / "settings.json").read_text()), {})
+
+    def test_setup_leaves_settings_it_cannot_read_alone(self):
+        claude, _ = self.setup_home()
+        claude.mkdir()
+        (claude / "settings.json").write_text("{ // a comment\n}")
+        result = self.run_setup("--host", "claude-code")
+        self.assertIn("error", result["hosts"][0])
+        self.assertEqual((claude / "settings.json").read_text(), "{ // a comment\n}")
+
+    def test_setup_writes_one_codex_block_and_dry_run_writes_nothing(self):
+        _, codex = self.setup_home()
+        codex.mkdir()
+        (codex / "AGENTS.md").write_text("Be brief.\n")
+        dry = self.run_setup("--host", "codex", "--dry-run")
+        self.assertTrue(dry["hosts"][0]["changed"])
+        self.assertEqual((codex / "AGENTS.md").read_text(), "Be brief.\n")
+        self.assertFalse(pilot.autotrack_state(self.db)["on"])
+        self.run_setup("--host", "codex")
+        self.run_setup("--host", "codex")
+        text = (codex / "AGENTS.md").read_text()
+        self.assertTrue(text.startswith("Be brief.\n\n"))
+        self.assertEqual(text.count(pilot.CODEX_BEGIN), 1)
+        self.assertIn("sample", text)
+        self.run_setup("--host", "codex", "--remove")
+        self.assertEqual((codex / "AGENTS.md").read_text(), "Be brief.\n")
+
+    def test_setup_picks_hosts_found_on_the_machine(self):
+        claude, codex = self.setup_home()
+        self.assertEqual(pilot.setup_hosts("auto"), [])
+        codex.mkdir()
+        self.assertEqual(pilot.setup_hosts("auto"), ["codex"])
+        claude.mkdir()
+        self.assertEqual(pilot.setup_hosts("auto"), ["claude-code", "codex"])
+        with self.assertRaises(ValueError):
+            os.environ["CLAUDE_CONFIG_DIR"] = str(claude / "missing")
+            os.environ["CODEX_HOME"] = str(codex / "missing")
+            self.run_setup()
 
     def test_installed_entrypoint_and_legacy_database(self):
         with tempfile.TemporaryDirectory() as tmp:

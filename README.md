@@ -13,6 +13,15 @@ git clone https://github.com/jaymay549/Agent-eta.git ~/.claude/skills/agent-eta 
 git clone https://github.com/jaymay549/Agent-eta.git ~/.codex/skills/agent-eta    # Codex
 ```
 
+Then switch on automatic tracking with one command, and start a new session:
+
+```sh
+python3 ~/.claude/skills/agent-eta/scripts/pilot.py setup   # Claude Code
+python3 ~/.codex/skills/agent-eta/scripts/pilot.py setup    # Codex
+```
+
+`setup` turns tracking on and tells the agent host to ask the script on every prompt: for Claude Code it adds a hook to `~/.claude/settings.json`, for Codex a marked block in `~/.codex/AGENTS.md`. It keeps every other setting, saves the old file beside it (`*.agent-eta-backup`) before the first change, and running it again changes nothing. `--dry-run` shows what it would change, `--remove` undoes it, and `--first` / `--then-every` set the sampling (next section). It configures the host it is installed in; `--host claude-code` or `--host codex` picks one. Without `setup` the skill still works, but only on the tasks you ask it to time.
+
 Both can be installed at once: they share one history file, and a quote records which host and model it was made on. Update with `git pull` in that folder.
 
 Use it on consecutive coding tasks, including the awkward ones. Example requests (`/agent-eta` in Claude Code, `$agent-eta` in Codex):
@@ -39,9 +48,9 @@ python3 ~/.claude/skills/agent-eta/scripts/pilot.py autotrack                   
 python3 ~/.claude/skills/agent-eta/scripts/pilot.py autotrack off
 ```
 
-A skill cannot switch itself on, so the agent host has to be told once to ask the script on each prompt.
+A skill cannot switch itself on, so the agent host has to be told once to ask the script on each prompt. `pilot.py setup` (see Install) does that and turns tracking on. The rest of this section is what it writes, for doing it by hand or for a host it does not know.
 
-**Claude Code.** Add this to `~/.claude/settings.json` (merge it with any hooks already there), then start a new session:
+**Claude Code.** `setup` adds this to `~/.claude/settings.json` (merged with any hooks already there). If your settings file is not plain JSON (it has comments, say), `setup` leaves it alone and says so: add it by hand, then start a new session:
 
 ```json
 {
@@ -55,7 +64,7 @@ A skill cannot switch itself on, so the agent host has to be told once to ask th
 
 `pilot.py hook` prints nothing while tracking is off, and otherwise one line for the agent: time this task if the message starts a new coding task. It never fails and never creates the history file, so it cannot hold up a prompt.
 
-**Other hosts** (Codex and anything else that reads an instruction file): add one line to the global instructions, for Codex `~/.codex/AGENTS.md`. This is less reliable than a hook, because the agent has to remember it.
+**Other hosts** (Codex and anything else that reads an instruction file): one line in the global instructions. For Codex, `setup` writes it to `~/.codex/AGENTS.md` between `<!-- agent-eta -->` markers; for another host, add it yourself. This is less reliable than a hook, because the agent has to remember it.
 
 ```
 At the start of each new coding task, run `python3 ~/.codex/skills/agent-eta/scripts/pilot.py sample`. If it answers "track": true, time the task with the agent-eta skill in quiet mode.

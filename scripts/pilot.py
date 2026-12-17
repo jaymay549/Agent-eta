@@ -427,6 +427,131 @@ def run_hook(path):
         pass
 
 
+# `setup`: the two steps a new install needs before automatic tracking runs by itself.
+CODEX_BEGIN = "<!-- agent-eta: begin -->"
+CODEX_END = "<!-- agent-eta: end -->"
+
+
+def claude_dir():
+    return Path(os.getenv("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+
+
+def codex_dir():
+    return Path(os.getenv("CODEX_HOME") or Path.home() / ".codex").expanduser()
+
+
+def setup_hosts(choice):
+    """Which agent hosts `setup` configures: the one named, else the one this copy is installed in,
+    else every host whose folder exists on this machine."""
+    if choice != "auto":
+        return [choice]
+    here = Path(__file__).resolve()
+    for host, folder in (("claude-code", claude_dir()), ("codex", codex_dir())):
+        try:
+            here.relative_to(folder.resolve())
+            return [host]
+        except ValueError:
+            pass
+    return [h for h, folder in (("claude-code", claude_dir()), ("codex", codex_dir())) if folder.is_dir()]
+
+
+def is_our_hook(entry):
+    return any(isinstance(h, dict) and str(h.get("command", "")).rstrip().endswith("pilot.py hook")
+               and "agent-eta" in str(h.get("command", "")).lower() for h in entry.get("hooks", []))
+
+
+def write_text(path, text, backup):
+    """Write `text` to `path`, keeping the old file as `backup` first."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_file() and backup is not None and not backup.exists():
+        backup.write_bytes(path.read_bytes())
+    tmp = path.with_name(path.name + ".agent-eta-tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def setup_claude(remove, dry_run):
+    """Add (or remove) the UserPromptSubmit hook in Claude Code's settings.json, keeping every other setting."""
+    path = claude_dir() / "settings.json"
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    except ValueError:
+        return dict(host="claude-code", path=str(path), changed=False,
+                    error="settings.json is not plain JSON, so it was left alone: add the hook by hand "
+                          "(README, Automatic tracking)")
+    if not isinstance(settings, dict):
+        return dict(host="claude-code", path=str(path), changed=False, error="settings.json is not a JSON object")
+    hooks = settings.setdefault("hooks", {})
+    entries = hooks.get("UserPromptSubmit", [])
+    kept = [e for e in entries if not (isinstance(e, dict) and is_our_hook(e))]
+    wanted = dict(hooks=[dict(type="command", command=hook_command(), timeout=5)])
+    new = kept if remove else kept + [wanted]
+    if new == entries:
+        return dict(host="claude-code", path=str(path), changed=False,
+                    state="hook not present" if remove else "hook already installed")
+    if new:
+        hooks["UserPromptSubmit"] = new
+    else:
+        hooks.pop("UserPromptSubmit", None)
+        if not hooks:
+            settings.pop("hooks")
+    result = dict(host="claude-code", path=str(path), changed=True,
+                  state="hook removed" if remove else ("hook updated" if len(kept) < len(entries) else "hook added"))
+    if not dry_run:
+        backup = path.with_name("settings.json.agent-eta-backup")
+        write_text(path, json.dumps(settings, indent=2) + "\n", backup)
+        if backup.exists():
+            result["backup"] = str(backup)
+    return result
+
+
+def setup_codex(remove, dry_run):
+    """Add (or remove) the one-line reminder in Codex's global AGENTS.md, between markers."""
+    path = codex_dir() / "AGENTS.md"
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    start, end = text.find(CODEX_BEGIN), text.find(CODEX_END)
+    if start != -1 and end > start:
+        rest = (text[:start].rstrip("\n") + "\n" + text[end + len(CODEX_END):].lstrip("\n")).strip("\n")
+        rest = rest + "\n" if rest else ""
+    else:
+        rest = text
+    script = shlex.quote(str(Path(__file__).resolve()))
+    block = (f"{CODEX_BEGIN}\nAt the start of each new coding task, run `python3 {script} sample`. "
+             "If it answers \"track\": true, time the task with the agent-eta skill in quiet mode.\n"
+             f"{CODEX_END}\n")
+    new = rest if remove else (rest.rstrip("\n") + "\n\n" if rest.strip() else "") + block
+    if new == text:
+        return dict(host="codex", path=str(path), changed=False,
+                    state="line not present" if remove else "line already installed")
+    result = dict(host="codex", path=str(path), changed=True,
+                  state="line removed" if remove else ("line updated" if start != -1 else "line added"))
+    if not dry_run:
+        backup = path.with_name("AGENTS.md.agent-eta-backup")
+        write_text(path, new, backup)
+        if backup.exists():
+            result["backup"] = str(backup)
+    return result
+
+
+def setup(db, a):
+    """Everything a new install needs for automatic tracking: switch it on and tell the agent host."""
+    hosts = setup_hosts(a.host)
+    if not hosts:
+        raise ValueError("no Claude Code or Codex folder found: pass --host claude-code or --host codex")
+    done = [setup_claude(a.remove, a.dry_run) if h == "claude-code" else setup_codex(a.remove, a.dry_run)
+            for h in hosts]
+    if not a.dry_run:
+        autotrack(db, argparse.Namespace(state="off" if a.remove else "on", first=a.first,
+                                         then_every=a.then_every))
+    state = autotrack_state(db)
+    if a.dry_run:
+        state["on"] = not a.remove
+    next_step = ("Nothing was written (dry run)." if a.dry_run else
+                 "Start a new session so the agent host reads the change." if any(d["changed"] for d in done)
+                 else "Nothing needed changing.")
+    return dict(action="setup", dry_run=a.dry_run, autotrack=state, hosts=done, next=next_step)
+
+
 EXPORT_LEAVES_OUT = ("task titles, project names, finish lines, risks, evidence and notes, "
                      "task IDs, and dates more exact than the month")
 
@@ -502,6 +627,16 @@ def parser():
                       f"(default {AUTOTRACK_EVERY})")
     commands.add_parser("sample", help="say whether the coding task about to start should be tracked")
     commands.add_parser("hook", help="for the agent host: print the per-prompt reminder, or nothing")
+    configure = commands.add_parser("setup", help="switch automatic tracking on and add the per-prompt hook "
+                                    "for Claude Code (settings.json) or the line for Codex (AGENTS.md)")
+    configure.add_argument("--host", choices=("auto", "claude-code", "codex"), default="auto",
+                           help="default: the host this copy is installed in, else every host found")
+    configure.add_argument("--first", type=whole, help=f"track every new task until this many are timed "
+                           f"(default {AUTOTRACK_FIRST})")
+    configure.add_argument("--then-every", type=whole, help=f"after that, track one task in this many "
+                           f"(default {AUTOTRACK_EVERY})")
+    configure.add_argument("--remove", action="store_true", help="undo: switch tracking off and remove the hook")
+    configure.add_argument("--dry-run", action="store_true", help="say what would change, change nothing")
     review = commands.add_parser("week")
     review.add_argument("--days",type=positive,default=7)
     return p
@@ -538,6 +673,8 @@ def main():
                 result = recalibrate(db, a, now)
             elif a.cmd == "autotrack":
                 result = autotrack(db, a)
+            elif a.cmd == "setup":
+                result = setup(db, a)
             elif a.cmd == "sample":
                 result = sample(db)
             elif a.cmd == "export":

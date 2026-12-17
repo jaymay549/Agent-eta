@@ -1,7 +1,7 @@
 {
   "name": "agent-eta",
   "description": "Forecast how long AI coding tasks take with your model, time them through verification, and learn from your own results. Times every task at first, then a sample.",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": {
     "name": "jaymay549",
     "url": "https://github.com/jaymay549"
@@ -17,5 +17,10 @@
   "skills": [
     "./"
   ],
-  "license": "MIT"
+  "license": "MIT",
+  "icon": "./.claude-plugin/icon.png",
+  "network": {
+    "hosts": []
+  },
+  "privacyPolicyUrl": "https://github.com/jaymay549/Agent-eta#what-it-runs-and-what-it-touches"
 }

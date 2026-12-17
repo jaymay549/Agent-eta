@@ -140,6 +140,14 @@ A ratio describes how midpoints were being made when its task was quoted, so two
 
 The stored budget is available session minutes. Leaving a task aside pauses that clock only if the pause was recorded. Wall time always includes breaks. If the timer missed the work but the duration is known from another reliable record (for example, the work continued in another session), `close ID --actual-minutes N` stores N as the session time and marks the note as measured outside the timer; N cannot exceed the wall time since `begin`. A model switch starts a new forecast for remaining work. A quote whose scope changes before any work starts is closed `scope-changed` without beginning it, then requoted. Baseline scores describe the observed mix of tasks and cannot establish a causal model speed difference.
 
+## What it runs and what it touches
+
+- **Two hooks, both local.** On session start, `python3 scripts/pilot.py welcome` prints one line the first time only. On each prompt, `python3 scripts/pilot.py hook` reads the history file and, while tracking is on, adds one line of context for the agent. Neither writes anything else, and both stay silent and exit cleanly if anything goes wrong.
+- **One script, the Python standard library only.** No packages are installed and nothing is downloaded.
+- **No network.** Nothing is sent anywhere. The plugin makes no network requests.
+- **Files it writes:** `~/.agent-eta/history.sqlite3` (task sizes, estimates and timings, plus the titles you or the agent give tasks) and `~/.agent-eta/calibration.md`. Set `AGENT_ETA_DB` to keep them elsewhere. Delete the folder to delete everything.
+- **Only when you ask:** `setup` edits `~/.claude/settings.json` (one hook entry) and `~/.codex/AGENTS.md` (one marked block), keeping a backup first; `setup --remove` takes them out. `export` prints numbers only.
+
 ## Your numbers stay yours
 
 What a review finds is written to `calibration.md` beside the history file (`pilot.py calibration` prints it), and the skill reads it before every quote. Nothing about one person's results is kept in `SKILL.md`, so installing the skill gives you the method and not someone else's numbers.

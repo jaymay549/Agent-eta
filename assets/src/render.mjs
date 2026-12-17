@@ -15,15 +15,16 @@ const shots = [
   ["accuracy", "light", "agent-eta-accuracy.png", 1],
   ["install", "light", "agent-eta-install.png", 1],
   ["social", "light", "agent-eta-social.png", 0.8],
+  ["icon", "light", "../.claude-plugin/icon.png", 1, ".appicon"],
 ];
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM || undefined });
 for (const [id, theme, file, scale, element] of shots) {
-  const page = await browser.newPage({ viewport: { width: 1600, height: 900 }, deviceScaleFactor: scale });  // social: 1600x800 at 0.8 = 1280x640, GitHub's social preview size
+  const page = await browser.newPage({ viewport: { width: 1600, height: 1100 }, deviceScaleFactor: scale });  // social: 1600x800 at 0.8 = 1280x640, GitHub's social preview size
   await page.goto(page_url(id, theme));
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(150);
-  const target = element ? page.locator(".logo") : page.locator(".frame");
-  await target.screenshot({ path: path.join(out, file), omitBackground: !!element });
+  const target = element ? page.locator(typeof element === "string" ? element : ".logo") : page.locator(".frame");
+  await target.screenshot({ path: path.join(out, file), omitBackground: element === true });
   await page.close();
   console.log("wrote", file);
 }

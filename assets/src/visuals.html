@@ -119,6 +119,10 @@ function anim(f) {
 
 const pages = {
   anim: () => anim(Number(q.get("f") || 0)),
+  icon: () => `<div class="appicon" style="width:1024px;height:1024px;background:#f6f4f0;display:grid;place-items:center;position:relative;overflow:hidden">
+    <div style="position:absolute;width:900px;height:700px;left:-320px;bottom:-380px;border-radius:50%;filter:blur(110px);background:rgba(255,170,130,.55)"></div>
+    <div style="position:absolute;width:900px;height:700px;right:-340px;top:-400px;border-radius:50%;filter:blur(110px);background:rgba(160,196,240,.6)"></div>
+    <div style="position:relative">${icon(620, "#15171a")}</div></div>`,
   social: () => pages.hero().replace('<div class="frame">', '<div class="frame" style="height:800px">'),
   logo: () => `<div class="logo">${icon(104, "var(--ink)")}<div class="word">Agent<span style="margin-left:.24em">ETA</span></div></div>`,
 

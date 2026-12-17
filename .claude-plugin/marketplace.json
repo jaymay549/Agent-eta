@@ -1,0 +1,19 @@
+{
+  "name": "agent-eta",
+  "owner": { "name": "jaymay549", "url": "https://github.com/jaymay549" },
+  "description": "Agent ETA: estimates for AI coding tasks that learn from your own results.",
+  "plugins": [
+    {
+      "name": "agent-eta",
+      "displayName": "Agent ETA",
+      "source": "./",
+      "description": "Forecast how long AI coding tasks take with your model, time them through verification, and learn from your own results.",
+      "version": "1.0.0",
+      "author": { "name": "jaymay549", "url": "https://github.com/jaymay549" },
+      "homepage": "https://github.com/jaymay549/Agent-eta",
+      "repository": "https://github.com/jaymay549/Agent-eta",
+      "category": "productivity",
+      "keywords": ["estimates", "timing", "eta", "productivity"]
+    }
+  ]
+}

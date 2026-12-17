@@ -191,12 +191,16 @@ def create(db, a, now):
           int(bool(getattr(a, "auto", False)))))
     result = dict(id=key, status="quoted", model=a.model, effort=a.effort, budget=a.budget,
                   method=METHOD, auto=bool(getattr(a, "auto", False)), **prediction)
-    if not autotrack_state(db)["on"] and meta(db, "setup_offered") is None:
-        # Once per machine: someone using the skill by hand may not know it can run by itself.
+    if meta(db, "setup_offered") is None:
+        # Once per machine. Someone using the skill by hand may not know it can run by itself;
+        # someone who installed the plugin has not been told what to expect.
         set_meta(db, "setup_offered", "yes")
-        result["setup_offer"] = ("Automatic tracking is off. Offer once, in one line, to run "
-                                 "`pilot.py setup`: it times tasks without being asked, on every agent "
-                                 "found on this machine.")
+        if autotrack_state(db)["on"]:
+            result["first_run"] = list(SETUP_EXPECT)
+        else:
+            result["setup_offer"] = ("Automatic tracking is off. Offer once, in one line, to run "
+                                     "`pilot.py setup`: it times tasks without being asked, on every "
+                                     "agent found on this machine.")
     return result
 
 
@@ -358,7 +362,8 @@ def autotrack_state(db):
     every = int(meta(db, "autotrack_every", AUTOTRACK_EVERY))
     timed = db.execute("SELECT COUNT(*) FROM eta_trial WHERE outcome='success' AND method=? AND created>=?",
                        (METHOD, ratio_epoch(db))).fetchone()[0]
-    return dict(on=meta(db, "autotrack", "off") == "on", first=first, then_every=every, timed=timed,
+    default = "on" if plugin_install() else "off"
+    return dict(on=meta(db, "autotrack", default) == "on", first=first, then_every=every, timed=timed,
                 phase="calibrating" if timed < first else "sampling")
 
 
@@ -449,9 +454,15 @@ def hook_text(db):
 def run_hook(path):
     """Print the hook's JSON, or nothing. Never fails: a hook error would hold up the prompt."""
     try:
-        if not path.is_file():
+        if path.is_file():
+            db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
+        elif plugin_install():
+            # Installing the plugin is the opt-in: track from the first prompt, before any
+            # history exists. The hook still never creates the history file.
+            db = sqlite3.connect(":memory:")
+            db.executescript(SCHEMA)
+        else:
             return
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
         try:
             db.row_factory = sqlite3.Row
             text = hook_text(db)
@@ -499,6 +510,39 @@ def script_for(host):
     return own.resolve() if own.is_file() else Path(__file__).resolve()
 
 
+# Whether a copy of the skill in ~/.claude/skills that carries .claude-plugin/plugin.json is
+# loaded by Claude Code as a plugin, hooks included (`claude plugin init`: "<name>@skills-dir").
+SKILLS_DIR_PLUGINS = True
+
+
+def plugin_install(script=None):
+    """True when this copy (or `script`) is loaded by Claude Code as a plugin, so its hook
+    comes with the install: a marketplace install under ~/.claude/plugins, or a clone in
+    ~/.claude/skills that carries the plugin manifest."""
+    here = Path(script or __file__).resolve()
+    if not (here.parents[1] / ".claude-plugin" / "plugin.json").is_file():
+        return False
+    for folder, counts in ((claude_dir() / "plugins", True), (claude_dir() / "skills", SKILLS_DIR_PLUGINS)):
+        try:
+            here.relative_to(folder.resolve())
+            return counts
+        except (ValueError, OSError):
+            pass
+    return False
+
+
+def claude_plugin_installed():
+    """Is Agent ETA running as a Claude Code plugin on this machine, from any copy?"""
+    if plugin_install() or plugin_install(script_for("claude-code")):
+        return True
+    try:
+        listed = json.loads((claude_dir() / "plugins" / "installed_plugins.json").read_text(encoding="utf-8"))
+        plugins = listed.get("plugins", listed) if isinstance(listed, dict) else {}
+        return any(str(key).split("@")[0] == "agent-eta" for key in plugins)
+    except (OSError, ValueError):
+        return False
+
+
 def other_agents():
     home = Path.home()
     return [name for name, folder in OTHER_AGENTS if (home / folder).is_dir()]
@@ -533,19 +577,24 @@ def setup_claude(remove, dry_run):
     hooks = settings.setdefault("hooks", {})
     entries = hooks.get("UserPromptSubmit", [])
     kept = [e for e in entries if not (isinstance(e, dict) and is_our_hook(e))]
+    plugin = claude_plugin_installed()
     wanted = dict(hooks=[dict(type="command", command=hook_command(script_for("claude-code")), timeout=5)])
-    new = kept if remove else kept + [wanted]
+    # A plugin brings its own hook: a second one in settings.json would remind the agent twice.
+    new = kept if remove or plugin else kept + [wanted]
     if new == entries:
-        return dict(host="claude-code", path=str(path), changed=False,
-                    state="hook not present" if remove else "hook already installed")
+        state = ("hook comes with the plugin" if plugin and not remove else
+                 "hook not present" if remove else "hook already installed")
+        return dict(host="claude-code", path=str(path), changed=False, state=state)
     if new:
         hooks["UserPromptSubmit"] = new
     else:
         hooks.pop("UserPromptSubmit", None)
         if not hooks:
             settings.pop("hooks")
-    result = dict(host="claude-code", path=str(path), changed=True,
-                  state="hook removed" if remove else ("hook updated" if len(kept) < len(entries) else "hook added"))
+    state = ("hook removed" if remove else
+             "settings hook removed: the plugin brings its own" if plugin else
+             "hook updated" if len(kept) < len(entries) else "hook added")
+    result = dict(host="claude-code", path=str(path), changed=True, state=state)
     if not dry_run:
         backup = path.with_name("settings.json.agent-eta-backup")
         write_text(path, json.dumps(settings, indent=2) + "\n", backup)

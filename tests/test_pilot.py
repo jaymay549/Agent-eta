@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import sqlite3
@@ -545,6 +547,59 @@ class TrialTest(unittest.TestCase):
             self.finish_one()
         self.clock += 7 * 86400
         self.assertIn("review_due", self.finish_one())
+
+    def plugin_copy(self, claude):
+        root = claude / "skills" / "agent-eta"
+        (root / "scripts").mkdir(parents=True)
+        (root / ".claude-plugin").mkdir()
+        (root / ".claude-plugin" / "plugin.json").write_text("{}")
+        script = root / "scripts" / "pilot.py"
+        script.write_text("")
+        return script
+
+    def test_a_plugin_install_tracks_from_the_start_and_says_what_to_expect(self):
+        claude, _ = self.setup_home()
+        script = self.plugin_copy(claude)
+        self.assertTrue(pilot.plugin_install(script))
+        self.assertFalse(pilot.plugin_install())
+        with unittest.mock.patch.object(pilot, "plugin_install", return_value=True):
+            self.assertTrue(pilot.autotrack_state(self.db)["on"])
+            first = self.quote()
+            self.assertIn("first_run", first)
+            self.assertNotIn("setup_offer", first)
+            self.assertNotIn("first_run", self.quote())
+            self.act("autotrack", "off")
+            self.assertFalse(pilot.autotrack_state(self.db)["on"])
+
+    def test_plugin_hook_speaks_before_any_history_exists(self):
+        missing = Path(tempfile.mkdtemp()) / "none.sqlite3"
+        out = io.StringIO()
+        with unittest.mock.patch.object(pilot, "plugin_install", return_value=True), \
+                contextlib.redirect_stdout(out):
+            pilot.run_hook(missing)
+        self.assertIn("calibrating: 0 of 20", out.getvalue())
+        self.assertFalse(missing.exists())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            pilot.run_hook(missing)
+        self.assertEqual(out.getvalue(), "")
+
+    def test_setup_leaves_the_hook_to_the_plugin(self):
+        claude, _ = self.setup_home()
+        self.plugin_copy(claude)
+        old = {"hooks": [{"type": "command", "command": "python3 ~/.claude/skills/agent-eta/scripts/pilot.py hook"}]}
+        (claude / "settings.json").write_text(json.dumps({"hooks": {"UserPromptSubmit": [old]}}))
+        result = self.run_setup("--host", "claude-code")
+        self.assertEqual(result["hosts"][0]["state"], "settings hook removed: the plugin brings its own")
+        self.assertEqual(json.loads((claude / "settings.json").read_text()), {})
+        self.assertEqual(self.run_setup("--host", "claude-code")["hosts"][0]["state"], "hook comes with the plugin")
+
+    def test_a_marketplace_install_is_seen_from_any_copy(self):
+        claude, _ = self.setup_home()
+        (claude / "plugins").mkdir(parents=True)
+        (claude / "plugins" / "installed_plugins.json").write_text(
+            json.dumps({"version": 2, "plugins": {"agent-eta@agent-eta": [{}]}}))
+        self.assertTrue(pilot.claude_plugin_installed())
 
     def test_installed_entrypoint_and_legacy_database(self):
         with tempfile.TemporaryDirectory() as tmp:

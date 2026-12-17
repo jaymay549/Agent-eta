@@ -1,0 +1,10 @@
+{
+  "name": "agent-eta",
+  "description": "Forecast how long AI coding tasks take with your model, time them through verification, and learn from your own results. Times every task at first, then a sample.",
+  "version": "1.0.0",
+  "author": { "name": "jaymay549", "url": "https://github.com/jaymay549" },
+  "homepage": "https://github.com/jaymay549/Agent-eta",
+  "repository": "https://github.com/jaymay549/Agent-eta",
+  "keywords": ["estimates", "timing", "eta", "productivity"],
+  "skills": ["./"]
+}

@@ -6,21 +6,24 @@ It starts out knowing nothing about your setup. The first quotes are the agent's
 
 ## Install
 
-Clone this repo as a folder named `agent-eta` in your agent's skills directory, then start a fresh chat.
+**Claude Code: install the plugin.** It brings the skill and the per-prompt hook together, so there is nothing to set up: tracking is on from the first prompt, and the first estimate says what to expect. In a Claude Code session (2.1.275 or later):
 
-```sh
-git clone https://github.com/jaymay549/Agent-eta.git ~/.claude/skills/agent-eta   # Claude Code
-git clone https://github.com/jaymay549/Agent-eta.git ~/.codex/skills/agent-eta    # Codex
+```
+/plugin install agent-eta --marketplace jaymay549/Agent-eta
 ```
 
-Then switch on automatic tracking with one command, and start a new session:
+On an older version, run `/plugin marketplace add jaymay549/Agent-eta`, then `/plugin install agent-eta@agent-eta`. Update with `/plugin update agent-eta`; disabling or uninstalling the plugin removes the hook with it. The skill is then named `agent-eta:agent-eta`.
+
+A clone in `~/.claude/skills/agent-eta` works the same way: the folder carries the plugin manifest, so Claude Code loads it as a plugin (`agent-eta@skills-dir`), hook included, with no install step. Use one or the other, not both, or the skill is listed twice.
+
+**Codex: clone the skill and run `setup`,** then start a new session:
 
 ```sh
-python3 ~/.claude/skills/agent-eta/scripts/pilot.py setup   # Claude Code
-python3 ~/.codex/skills/agent-eta/scripts/pilot.py setup    # Codex
+git clone https://github.com/jaymay549/Agent-eta.git ~/.codex/skills/agent-eta
+python3 ~/.codex/skills/agent-eta/scripts/pilot.py setup
 ```
 
-`setup` turns tracking on and tells the agent host to ask the script on every prompt: for Claude Code it adds a hook to `~/.claude/settings.json`, for Codex a marked block in `~/.codex/AGENTS.md`. It keeps every other setting, saves the old file beside it (`*.agent-eta-backup`) before the first change, and running it again changes nothing. `--dry-run` shows what it would change, `--remove` undoes it, and `--first` / `--then-every` set the sampling (next section). One run sets up every supported agent it finds on the machine (Claude Code and Codex today), pointing each at its own installed copy when it has one; `--host claude-code` or `--host codex` limits it to one. It also names the other coding agents it finds but cannot set up yet (Cursor, Gemini CLI, Windsurf), so you know to add the line by hand (Automatic tracking, Other hosts), and prints what to expect in the first weeks. Without `setup` the skill still works, but only on the tasks you ask it to time; the first time it quotes a task with tracking off, the agent offers `setup` once.
+`setup` turns tracking on and tells the agent host to ask the script on every prompt: for Claude Code it adds a hook to `~/.claude/settings.json`, for Codex a marked block in `~/.codex/AGENTS.md`. It keeps every other setting, saves the old file beside it (`*.agent-eta-backup`) before the first change, and running it again changes nothing. `--dry-run` shows what it would change, `--remove` undoes it, and `--first` / `--then-every` set the sampling (next section). One run sets up every supported agent it finds on the machine (Claude Code and Codex today), pointing each at its own installed copy when it has one; `--host claude-code` or `--host codex` limits it to one. It also names the other coding agents it finds but cannot set up yet (Cursor, Gemini CLI, Windsurf), so you know to add the line by hand (Automatic tracking, Other hosts), and prints what to expect in the first weeks. When Agent ETA is also installed as a Claude Code plugin, `setup` leaves Claude Code to the plugin's hook and removes an older one from `settings.json`, so the reminder never arrives twice. Without the plugin or `setup` the skill still works, but only on the tasks you ask it to time; the first time it quotes a task with tracking off, the agent offers `setup` once.
 
 ### The first weeks
 

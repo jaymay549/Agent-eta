@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent ETA visuals</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,500;14..32,600;14..32,700;14..32,800&family=JetBrains+Mono:wght@400;500;600&display=block" rel="stylesheet">
+<style>
+  :root {
+    --bg: #f6f4f0; --ink: #15171a; --muted: #5d636c; --faint: #8b9099;
+    --card: #ffffff; --line: #ebe7e1; --accent: #ff5a2c; --accent-soft: #fff0ea;
+    --term: #16181c; --term-ink: #e8e9eb; --term-muted: #8a9099; --ok: #2fb67c;
+    --glow-a: rgba(255, 170, 130, .38); --glow-b: rgba(160, 196, 240, .45);
+    --shadow: 0 1px 2px rgba(20, 20, 30, .05), 0 12px 32px rgba(20, 20, 30, .07);
+  }
+  .dark {
+    --bg: #0e0f11; --ink: #f3f3f2; --muted: #a2a7ae; --faint: #6f747c;
+    --card: #17191d; --line: #26292f; --accent: #ff6a3d; --accent-soft: #2a1a14;
+    --term: #0a0b0d; --glow-a: rgba(255, 106, 61, .16); --glow-b: rgba(90, 130, 200, .16);
+    --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 12px 32px rgba(0, 0, 0, .35);
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { background: transparent; }
+  body { font-family: Inter, system-ui, sans-serif; color: var(--ink); -webkit-font-smoothing: antialiased; }
+  .mono { font-family: "JetBrains Mono", ui-monospace, monospace; }
+  .frame { position: relative; width: 1600px; height: 900px; overflow: hidden; background: var(--bg); padding: 88px 96px; }
+  .frame::before, .frame::after { content: ""; position: absolute; border-radius: 50%; filter: blur(90px); pointer-events: none; }
+  .frame::before { width: 760px; height: 560px; left: -260px; bottom: -300px; background: var(--glow-a); }
+  .frame::after { width: 760px; height: 560px; right: -260px; top: -320px; background: var(--glow-b); }
+  .frame > * { position: relative; z-index: 1; }
+  h1 { font-size: 76px; font-weight: 800; letter-spacing: -0.045em; line-height: 1; }
+  .sub { margin-top: 22px; font-size: 27px; color: var(--muted); letter-spacing: -0.01em; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 22px; box-shadow: var(--shadow); }
+  .kicker { font-size: 15px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+  .icon-tile { width: 48px; height: 48px; border-radius: 13px; background: var(--accent-soft); display: grid; place-items: center; }
+  .icon-tile svg { width: 26px; height: 26px; stroke: var(--accent); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* logo */
+  .logo { display: inline-flex; align-items: center; gap: 26px; padding: 28px 36px; }
+  .logo .word { font-size: 92px; font-weight: 800; letter-spacing: -0.05em; }
+  .logo .word span { color: var(--accent); }
+
+  /* terminal */
+  .term { background: var(--term); color: var(--term-ink); border-radius: 18px; padding: 26px 30px; font-size: 19px; line-height: 1.7; box-shadow: 0 30px 60px rgba(10, 10, 20, .22); }
+  .term .dim { color: var(--term-muted); }
+  .term > div, .pre { white-space: pre; }
+  .dark .term { border: 1px solid #2a2d33; }
+  .cursor { display:inline-block; width:10px; height:20px; background: var(--accent); vertical-align:-3px; }
+  .term .acc { color: var(--accent); }
+  .term .ok { color: var(--ok); }
+  .term .bar { display: flex; gap: 8px; margin-bottom: 18px; }
+  .term .bar i { width: 12px; height: 12px; border-radius: 50%; background: #3a3d44; display: block; }
+
+  /* how it works */
+  .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 26px; margin-top: 72px; }
+  .step { padding: 30px 28px 32px; min-height: 360px; display: flex; flex-direction: column; }
+  .step h3 { font-size: 30px; font-weight: 700; letter-spacing: -0.02em; margin-top: 22px; }
+  .step p { font-size: 19px; color: var(--muted); line-height: 1.5; margin-top: 10px; }
+  .step .detail { margin-top: auto; padding-top: 20px; }
+  .chip { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 999px; padding: 7px 14px; font-size: 16px; font-weight: 500; background: var(--bg); }
+  .mini { background: var(--term); color: var(--term-ink); border-radius: 12px; padding: 12px 16px; font-size: 15px; line-height: 1.65; }
+  .mini .dim { color: var(--term-muted); } .mini .acc { color: var(--accent); } .mini .ok { color: var(--ok); }
+  .arrow { position: absolute; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const q = new URLSearchParams(location.search);
+const id = q.get("id") || "hero";
+const theme = q.get("theme") || "light";
+if (theme === "dark") document.body.classList.add("dark");
+const root = document.getElementById("root");
+
+const icon = (size, stroke) => `
+<svg width="${size}" height="${size}" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+  <rect x="27" y="3" width="10" height="6" rx="2" fill="${stroke}"/>
+  <circle cx="32" cy="36" r="23" stroke="${stroke}" stroke-width="5"/>
+  <path d="M32 13 A23 23 0 0 1 53.9 29" stroke="var(--accent)" stroke-width="5" stroke-linecap="round"/>
+  <path d="M32 36 L43 26" stroke="var(--accent)" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="32" cy="36" r="4.5" fill="${stroke}"/>
+</svg>`;
+
+const svgIcons = {
+  quote: '<svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/><path d="M17 15l3 3-3 3"/></svg>',
+  time: '<svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M10 2h4"/></svg>',
+  verify: '<svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>',
+  learn: '<svg viewBox="0 0 24 24"><path d="M3 17l5-5 4 4 8-8"/><path d="M14 8h6v6"/></svg>',
+  plug: '<svg viewBox="0 0 24 24"><path d="M9 7V3M15 7V3M6 7h12v4a6 6 0 0 1-12 0V7zM12 17v4"/></svg>',
+  term: '<svg viewBox="0 0 24 24"><path d="M4 17l6-5-6-5M12 19h8"/></svg>',
+  lock: '<svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+};
+
+// The author's verified tasks under method 2 (December 2026): ordinary guess, adjusted estimate, actual session minutes.
+const RUNS = [[40,30,21.8],[180,36.9,9.09],[240,11.9,43.77],[75,60,14.22],[60,17.1,123.1],[90,86.8,6.72],[120,31.7,4.91],[75,5.8,4.26],[90,8.4,11.42],[30,12.3,2.76],[60,12.4,282.17],[90,11.5,7.08],[150,33.1,18.66],[45,8.3,5.96],[60,11.2,8.46],[90,8.2,4.79],[180,15.4,11.17],[150,12.9,9.47],[45,5.5,2.19],[90,34.1,17.63],[45,7.6,1.18],[120,13.1,8.43],[60,7.2,7.8],[120,64.9,17.94],[60,14.2,6.7],[120,18.1,12.87],[60,31.5,3.93]];
+
+function anim(f) {
+  // One frame of the README animation. 10 frames a second.
+  const prompt = "add CSV export to the reports page";
+  const typed = Math.min(prompt.length, Math.max(0, f - 2));
+  const show = n => f >= n;
+  const lines = [];
+  lines.push(`<div><span class="dim">&gt;</span> ${prompt.slice(0, typed)}${f < 40 && typed < prompt.length || (f < 40 && f % 10 < 5) ? '<span class="cursor"></span>' : ""}</div>`);
+  lines.push(`<div style="height:14px"></div>`);
+  if (show(42)) lines.push(`<div><span class="acc">◷ Agent ETA</span> <span class="dim">· feature, extend · claude-opus-5-5</span></div>`);
+  if (show(47)) lines.push(`<div class="dim">  ordinary guess      90 min</div>`);
+  if (show(52)) lines.push(`<div>  from your history   <span class="acc">8 – 19 min</span><span class="dim"> · plan 14</span></div>`);
+  if (show(55)) lines.push(`<div class="dim">  from 12 finished tasks like it</div>`);
+  if (show(62)) {
+    lines.push(`<div style="height:14px"></div>`);
+    const secs = Math.min(684, Math.round((Math.min(f, 104) - 62) / 42 * 684));
+    const mm = String(Math.floor(secs / 60)).padStart(2, "0"), ss = String(secs % 60).padStart(2, "0");
+    lines.push(`<div><span class="${f >= 105 ? "ok" : "acc"}">${f >= 105 ? "✓" : "⏱"}</span> ${f >= 105 ? "tests pass · " : "timing to verification  "}<span class="${f >= 105 ? "ok" : ""}">${f >= 105 ? "done in 11.4 min" : mm + ":" + ss}</span></div>`);
+  }
+  if (show(110)) lines.push(`<div class="dim">  inside the range · next quote corrected</div>`);
+  return `<div class="animwrap" style="padding:28px;background:var(--bg);width:900px">
+    <div class="term mono" style="height:420px"><div class="bar"><i></i><i></i><i></i></div>${lines.join("")}</div></div>`;
+}
+
+const pages = {
+  anim: () => anim(Number(q.get("f") || 0)),
+  social: () => pages.hero().replace('<div class="frame">', '<div class="frame" style="height:800px">'),
+  logo: () => `<div class="logo">${icon(104, "var(--ink)")}<div class="word">Agent<span style="margin-left:.24em">ETA</span></div></div>`,
+
+  hero: () => `<div class="frame">
+    <div style="display:grid;grid-template-columns:600px 1fr;gap:70px;align-items:center;height:100%">
+      <div>
+        <div style="display:flex;align-items:center;gap:14px;margin-bottom:34px">${icon(46, "var(--ink)")}<span style="font-size:30px;font-weight:800;letter-spacing:-.04em">Agent<span style="color:var(--accent);margin-left:.24em">ETA</span></span></div>
+        <h1 style="font-size:84px">How long will<br>it really take?</h1>
+        <p class="sub" style="line-height:1.45">Your coding agent quotes a range from your own finished tasks, times the work through verification, and gets closer with every task.</p>
+        <div style="display:flex;gap:12px;margin-top:40px;flex-wrap:wrap">
+          <span class="chip">Claude Code plugin</span><span class="chip">Codex skill</span><span class="chip">Stays on your machine</span>
+        </div>
+      </div>
+      <div style="position:relative">
+        <div class="term mono">
+          <div class="bar"><i></i><i></i><i></i></div>
+          <div><span class="dim">&gt;</span> add CSV export to the reports page</div>
+          <div style="height:14px"></div>
+          <div><span class="acc">◷ Agent ETA</span> <span class="dim">· feature, extend · claude-opus-5-5</span></div>
+          <div class="dim">  ordinary guess      90 min</div>
+          <div>  from your history   <span class="acc">8 – 19 min</span><span class="dim"> · plan 14</span></div>
+          <div class="dim">  from 12 finished tasks like it</div>
+          <div style="height:14px"></div>
+          <div><span class="dim">⏱</span> timing to verification<span class="dim"> …</span></div>
+          <div><span class="ok">✓</span> tests pass · <span class="ok">done in 11.4 min</span></div>
+          <div class="dim">  inside the range</div>
+        </div>
+        <div class="card" style="position:absolute;right:-30px;bottom:-112px;padding:20px 24px;width:330px">
+          <div class="kicker">Next quote</div>
+          <div style="font-size:21px;font-weight:600;margin-top:8px;letter-spacing:-.01em">Corrected by this result</div>
+          <div style="font-size:16px;color:var(--muted);margin-top:6px;line-height:1.45">Same model first, then all models, then anything on this host.</div>
+        </div>
+      </div>
+    </div>
+  </div>`,
+
+  how: () => {
+    const step = (ic, n, title, text, detail) => `<div class="card step">
+      <div style="display:flex;align-items:center;justify-content:space-between"><div class="icon-tile">${svgIcons[ic]}</div><span class="mono" style="color:var(--faint);font-size:17px">0${n}</span></div>
+      <h3>${title}</h3><p>${text}</p><div class="detail">${detail}</div></div>`;
+    return `<div class="frame">
+      <h1>How it works</h1>
+      <p class="sub">Every finished task corrects the next quote. Nothing leaves your machine.</p>
+      <div class="steps">
+        ${step("quote", 1, "Quote", "The agent sizes the task against your logged work before it starts.",
+          `<div class="mini mono"><span class="dim">ordinary</span> 90 min<br><span class="dim">history</span> <span class="acc">8–19 min</span></div>`)}
+        ${step("time", 2, "Time", "The clock runs until the work is verified. Step away and it pauses.",
+          `<span class="chip"><span style="width:9px;height:9px;border-radius:50%;background:var(--accent)"></span> running · 06:12</span>`)}
+        ${step("verify", 3, "Close", "Tests pass, the task closes, and the real minutes are stored.",
+          `<div class="mini mono"><span class="ok">✓</span> verified · 11.4 min</div>`)}
+        ${step("learn", 4, "Learn", "Your own results pull the next estimate toward what really happens.",
+          `<div class="mini mono"><span class="dim">correction</span> <span class="acc">× 0.24</span><br><span class="dim">from</span> same model · 12</div>`)}
+      </div>
+      <svg width="1408" height="110" style="position:absolute;left:96px;top:662px" fill="none">
+        <path d="M1240 2 V56 Q1240 74 1222 74 H184 Q166 74 166 56 V10" stroke="var(--accent)" stroke-width="2.5" stroke-dasharray="2 9" stroke-linecap="round"/>
+        <path d="M157 18 L166 7 L175 18" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="520" y="60" width="370" height="30" rx="15" fill="var(--bg)"/>
+        <text x="705" y="81" text-anchor="middle" font-family="Inter" font-size="18" font-weight="500" fill="var(--muted)">every finished task feeds the next quote</text>
+      </svg>
+    </div>`;
+  },
+
+  accuracy: () => {
+    const W = 960, H = 470, L = 64, B = 40, T = 16;
+    const ys = [1, 3, 10, 30, 100, 300];
+    const y = m => T + (H - T - B) * (1 - (Math.log10(m) - 0) / (Math.log10(300) - 0));
+    const x = i => L + (W - L - 20) * (i / (RUNS.length - 1));
+    const grid = ys.map(v => `<line x1="${L}" x2="${W - 10}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/>
+      <text x="${L - 14}" y="${y(v) + 6}" text-anchor="end" font-size="15" fill="var(--faint)" font-family="JetBrains Mono">${v}</text>`).join("");
+    const line = (k, color, w, dash) => `<path d="${RUNS.map((r, i) => (i ? "L" : "M") + x(i) + " " + y(r[k])).join(" ")}" stroke="${color}" stroke-width="${w}" fill="none" ${dash ? `stroke-dasharray="${dash}"` : ""} stroke-linejoin="round"/>`;
+    const dots = (k, color, r) => RUNS.map((d, i) => `<circle cx="${x(i)}" cy="${y(d[k])}" r="${r}" fill="${color}"/>`).join("");
+    return `<div class="frame">
+      <h1>Closer with every task</h1>
+      <p class="sub">The agent's ordinary guess ran about 10× too long. Corrected by its own history, the typical miss fell to minutes.</p>
+      <div style="display:grid;grid-template-columns:1fr 330px;gap:28px;margin-top:52px">
+        <div class="card" style="padding:26px 26px 16px">
+          <div style="display:flex;gap:26px;font-size:16px;color:var(--muted);margin:0 0 10px ${L}px">
+            <span><b style="display:inline-block;width:22px;height:3px;background:var(--faint);vertical-align:middle;margin-right:8px"></b>Ordinary guess</span>
+            <span><b style="display:inline-block;width:22px;height:3px;background:var(--accent);vertical-align:middle;margin-right:8px"></b>Agent ETA estimate</span>
+            <span><b style="display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--ink);vertical-align:middle;margin-right:8px"></b>Actual</span>
+          </div>
+          <svg width="${W}" height="${H}">
+            ${grid}
+            ${line(0, "var(--faint)", 2.5, "6 6")}
+            ${line(1, "var(--accent)", 3.5)}
+            ${dots(2, "var(--ink)", 5.5)}
+            <text x="${L}" y="${H - 6}" font-size="15" fill="var(--faint)">task 1</text>
+            <text x="${W - 10}" y="${H - 6}" text-anchor="end" font-size="15" fill="var(--faint)">task 27 · minutes, log scale</text>
+          </svg>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:22px">
+          <div class="card" style="padding:26px 28px">
+            <div class="kicker">Typical miss</div>
+            <div style="font-size:58px;font-weight:800;letter-spacing:-.04em;margin-top:10px">79 <span style="color:var(--faint);font-weight:600">→</span> <span style="color:var(--accent)">8</span><span style="font-size:26px;color:var(--muted);font-weight:600;letter-spacing:0;margin-left:10px">min</span></div>
+            <div style="font-size:16px;color:var(--muted);margin-top:8px;line-height:1.45">Median error, ordinary guess vs. Agent ETA, all 27 tasks.</div>
+          </div>
+          <div class="card" style="padding:26px 28px">
+            <div class="kicker">Later tasks</div>
+            <div style="font-size:58px;font-weight:800;letter-spacing:-.04em;margin-top:10px">27 <span style="color:var(--faint);font-weight:600">→</span> <span style="color:var(--accent)">4.5</span></div>
+            <div style="font-size:16px;color:var(--muted);margin-top:8px;line-height:1.45">Median miss in minutes, first 13 tasks vs. the last 14, as the history grew.</div>
+          </div>
+          <div style="font-size:14px;color:var(--faint);line-height:1.5;padding:0 4px">One developer's log: 27 verified coding tasks, Claude Code, December 2026. Your numbers will differ; that is the point.</div>
+        </div>
+      </div>
+    </div>`;
+  },
+
+  install: () => {
+    const col = (ic, kicker, title, body, cmd) => `<div class="card" style="padding:32px 32px 30px;display:flex;flex-direction:column">
+      <div class="icon-tile">${svgIcons[ic]}</div>
+      <div class="kicker" style="margin-top:24px">${kicker}</div>
+      <div style="font-size:32px;font-weight:700;letter-spacing:-.025em;margin-top:8px">${title}</div>
+      <p style="font-size:19px;color:var(--muted);line-height:1.5;margin-top:10px">${body}</p>
+      <div class="mini mono" style="margin-top:auto;font-size:14.5px">${cmd}</div></div>`;
+    return `<div class="frame">
+      <h1>One command. Then it runs itself.</h1>
+      <p class="sub">Times every task while it learns, then one in five. Ask for a weekly review.</p>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:26px;margin-top:64px;height:420px">
+        ${col("plug", "Claude Code", "Install the plugin", "The skill and its hook come together. Tracking starts on your first prompt.",
+          `<span class="dim">/plugin install</span> agent-eta<br><span class="dim">&nbsp;&nbsp;--marketplace</span> jaymay549/Agent-eta`)}
+        ${col("term", "Codex", "Clone and set up", "One clone, one command. Setup finds every supported agent on the machine.",
+          `<span class="dim">git clone …/Agent-eta.git \\</span><br>&nbsp;&nbsp;~/.codex/skills/agent-eta<br><span class="dim">pilot.py</span> setup`)}
+        ${col("lock", "Private", "Stays on your machine", "One SQLite file in ~/.agent-eta. No account, nothing uploaded. Export shares numbers only.",
+          `<span class="dim">~/.agent-eta/</span>history.sqlite3<br><span class="dim">~/.agent-eta/</span>calibration.md`)}
+      </div>
+    </div>`;
+  },
+};
+root.innerHTML = pages[id]();
+</script>
+</body>
+</html>

@@ -1,8 +1,27 @@
 {
-  "description": "Agent ETA: on each prompt, remind the agent to time a new coding task while automatic tracking is on. Prints nothing otherwise and never fails.",
+  "description": "Agent ETA: once, at the first session start, say that tracking is on; on each prompt, remind the agent to time a new coding task while tracking is on. Prints nothing otherwise and never fails.",
   "hooks": {
     "UserPromptSubmit": [
-      { "hooks": [ { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/pilot.py\" hook", "timeout": 5 } ] }
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/pilot.py\" hook",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/pilot.py\" welcome",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

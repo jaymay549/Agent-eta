@@ -1,4 +1,28 @@
-# Agent ETA
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/agent-eta-logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/agent-eta-logo-light.png">
+    <img src="assets/agent-eta-logo-light.png" alt="Agent ETA" width="320">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://github.com/jaymay549/Agent-eta/actions/workflows/tests.yml"><img src="https://github.com/jaymay549/Agent-eta/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <a href="https://github.com/jaymay549/Agent-eta/releases/latest"><img src="https://img.shields.io/github/v/release/jaymay549/Agent-eta?label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/Claude%20Code-plugin-ff5a2c" alt="Claude Code plugin">
+  <img src="https://img.shields.io/badge/Codex-skill-black" alt="Codex skill">
+</p>
+
+<p align="center"><b>How long will it really take? Estimates for AI coding tasks that learn from your own results.</b></p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/agent-eta-demo-dark.gif">
+    <source media="(prefers-color-scheme: light)" srcset="assets/agent-eta-demo-light.gif">
+    <img src="assets/agent-eta-demo-light.gif" alt="A coding request in a terminal. Agent ETA quotes it: the ordinary guess is 90 minutes, your history says 8 to 19. A timer runs until the tests pass, and the task is done in 11.4 minutes, inside the range." width="640">
+  </picture>
+</p>
 
 A skill for AI coding agents that quotes how long a coding task will take with the model you are using, times the work through verification, and learns from your own results. Everything is local: Python 3.9+, the standard library, one SQLite file. No account, nothing uploaded.
 
@@ -8,7 +32,11 @@ It starts out knowing nothing about your setup. The first quotes are the agent's
 
 ## Install
 
-**Claude Code: install the plugin.** It brings the skill and the per-prompt hook together, so there is nothing to set up: tracking is on from the first prompt, and the first estimate says what to expect. In a Claude Code session (2.1.275 or later):
+<p align="center">
+  <img src="assets/agent-eta-install.png" alt="Install: Claude Code users install the plugin with one command and the skill and its hook come together; Codex users clone the skill and run setup; everything stays in one SQLite file in ~/.agent-eta.">
+</p>
+
+**Claude Code: install the plugin.** It brings the skill and the per-prompt hook together, so there is nothing to set up: tracking is on from the first prompt, and the first session says so in one line. In a Claude Code session (2.1.275 or later):
 
 ```
 /plugin install agent-eta --marketplace jaymay549/Agent-eta
@@ -16,7 +44,7 @@ It starts out knowing nothing about your setup. The first quotes are the agent's
 
 On an older version, run `/plugin marketplace add jaymay549/Agent-eta`, then `/plugin install agent-eta@agent-eta`. Update with `/plugin update agent-eta`; disabling or uninstalling the plugin removes the hook with it. The skill is then named `agent-eta:agent-eta`.
 
-A clone in `~/.claude/skills/agent-eta` works the same way: the folder carries the plugin manifest, so Claude Code loads it as a plugin (`agent-eta@skills-dir`), hook included, with no install step. Use one or the other, not both, or the skill is listed twice.
+A clone in `~/.claude/skills/agent-eta` works the same way: the folder carries the plugin manifest, so Claude Code loads it as a plugin (`agent-eta@skills-dir`), hook included, with no install step. If you have both, Claude Code loads only the installed plugin and lists the clone as not loaded; delete the clone to avoid confusion.
 
 **Codex: clone the skill and run `setup`,** then start a new session:
 
@@ -96,6 +124,10 @@ What to expect:
 
 ## How estimates work
 
+<p align="center">
+  <img src="assets/agent-eta-how-it-works.png" alt="How it works, in four steps: Quote, the agent sizes the task against your logged work; Time, the clock runs until the work is verified and pauses when you step away; Close, the real minutes are stored; Learn, your results pull the next estimate toward what really happens. Every finished task feeds the next quote.">
+</p>
+
 The ordinary estimate is the agent's first guess for the same finish line. It is collected by the same agent as the inspected forecast, so anchoring between guesses is possible. The inspected estimate considers reuse, testing, external waits and rework. The agent supplies the inspected range and midpoint. On the first task this is a judgment-based planning estimate for the stated setup. The script has no built-in model timing benchmarks.
 
 Two independent baselines use the median successful session duration for a matching host, category and work shape. They prefer the same project when it has matches and otherwise use other projects, retaining up to 30 recent matches. The second baseline further requires the same named model and recorded effort. Unknown effort can match unknown effort. Unknown model identities do not qualify for model-specific evidence.
@@ -121,6 +153,14 @@ Nothing is sent anywhere unless you send it. `pilot.py export` prints your close
 
 Host, model and effort are whatever was typed into the quote, so read the file before you share it. There is no shared baseline yet: the export exists so that runs logged now can be pooled later, by method number, once enough people have some. If you change how `SKILL.md` tells the agent to size a task, raise `METHOD` in `scripts/pilot.py` in the same change.
 
+## Does it get closer?
+
+<p align="center">
+  <img src="assets/agent-eta-accuracy.png" alt="Chart of 27 verified coding tasks from the author's log, December 2026, in minutes on a log scale. The ordinary guess runs far above the actual times; the Agent ETA estimate tracks them. Median miss fell from 79 minutes to 8, and from 27 minutes over the first 13 tasks to 4.5 over the last 14.">
+</p>
+
+This is one developer's log (27 verified tasks on Claude Code, December 2026), shown as an example; your own numbers are what the skill learns from. The chart is regenerated from an `export` of that log by `assets/src`.
+
 ## What the author's first review found (2026-12-08)
 
 This is one person's log, shown as an example of what a review produces. Six verified tasks, all features on one model and one host (a seventh was marked unmeasured: work ran while its timer was paused). Every inspected midpoint was too high: actual session time was 7% to 18% of it (median 8%), and none of the six landed inside its range. Median error was 196 minutes for the ordinary guess, 88 for the inspected midpoint, 69 for the adjusted estimate, and 10 for the plain history baseline on the four tasks that had one. The shrinkage in the adjusted estimate moved too slowly to catch a bias that size, it reset when the model changed, and it gave no correction to a task of a shape with no history. All three are changed (see How estimates work). The ranges sat above every actual; they now widen to where earlier runs landed. `SKILL.md` now tells the agent to size the inspected estimate against logged tasks, which means the inspected and history methods are not independent, and the author's correction was restarted with `recalibrate` for the same reason. The sample is small and narrow: read these as a direction, not as rates.
@@ -138,6 +178,8 @@ Use `python3 scripts/pilot.py --help` for CLI operations. Use `python3 -m unitte
 - Your history stays in `~/.agent-eta` until you delete it.
 
 ## Releasing (maintainers)
+
+The images in `assets/` are drawn from `assets/src/visuals.html`; `node assets/src/render.mjs` redraws them (it needs Playwright, and ffmpeg for the GIFs).
 
 Plugin users only receive a change when the version moves. In one commit: raise `version` in `.claude-plugin/plugin.json` and the matching entry in `.claude-plugin/marketplace.json` (a test checks they agree), then tag it with `claude plugin tag .` and push the tag. Raise `METHOD` in `scripts/pilot.py` too when `SKILL.md` changes how a task is sized.
 

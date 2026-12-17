@@ -475,6 +475,39 @@ def run_hook(path):
         pass
 
 
+def welcome_text(state):
+    """The one line a new install shows when tracking first starts, so it is not silent."""
+    if state["phase"] == "calibrating":
+        how = (f"It times your next {state['first'] - state['timed']} coding tasks, then one in "
+               f"{state['then_every']}, and learns how long your work really takes.")
+    else:
+        how = f"It times one coding task in {state['then_every']} and keeps learning from each one."
+    return (f"Agent ETA is on. {how} After a week, ask for an \"Agent ETA weekly review\". "
+            "To switch it off: /plugin disable agent-eta.")
+
+
+def run_welcome(path):
+    """SessionStart: once per machine, tell the person that tracking is on. Never fails."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(path, timeout=2) as db:
+            db.row_factory = sqlite3.Row
+            db.executescript(SCHEMA)
+            migrate(db)
+            state = autotrack_state(db)
+            if meta(db, "welcomed") is not None or not state["on"]:
+                return
+            set_meta(db, "welcomed", "yes")
+            text = welcome_text(state)
+        print(json.dumps(dict(
+            systemMessage=text,
+            hookSpecificOutput=dict(hookEventName="SessionStart", additionalContext=(
+                "[agent-eta] Agent ETA was just installed and has not introduced itself. End your first "
+                f"reply in this session with this one line, as written: {text}")))))
+    except Exception:
+        pass
+
+
 # `setup`: the two steps a new install needs before automatic tracking runs by itself.
 CODEX_BEGIN = "<!-- agent-eta: begin -->"
 CODEX_END = "<!-- agent-eta: end -->"
@@ -670,6 +703,8 @@ def setup(db, a):
         result["what_to_expect"] = list(SETUP_EXPECT)
     if not a.dry_run:
         set_meta(db, "setup_offered", "yes")
+        if not a.remove:
+            set_meta(db, "welcomed", "yes")  # setup already said what to expect
     return result
 
 
@@ -748,6 +783,7 @@ def parser():
                       f"(default {AUTOTRACK_EVERY})")
     commands.add_parser("sample", help="say whether the coding task about to start should be tracked")
     commands.add_parser("hook", help="for the agent host: print the per-prompt reminder, or nothing")
+    commands.add_parser("welcome", help="for the agent host at session start: say once that tracking is on")
     configure = commands.add_parser("setup", help="switch automatic tracking on and add the per-prompt hook "
                                     "for Claude Code (settings.json) or the line for Codex (AGENTS.md)")
     configure.add_argument("--host", choices=("auto", "claude-code", "codex"), default="auto",
@@ -771,6 +807,9 @@ def main():
     path = Path(os.getenv("AGENT_ETA_DB", "~/.agent-eta/history.sqlite3")).expanduser()
     if a.cmd == "hook":
         run_hook(path)
+        return
+    if a.cmd == "welcome":
+        run_welcome(path)
         return
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

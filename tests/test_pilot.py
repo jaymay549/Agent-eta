@@ -621,6 +621,25 @@ class TrialTest(unittest.TestCase):
         command = hooks["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
         self.assertIn("${CLAUDE_PLUGIN_ROOT}/scripts/pilot.py", command)
 
+    def test_welcome_speaks_once_and_only_while_tracking(self):
+        path = Path(tempfile.mkdtemp()) / "w.sqlite3"
+        def run():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                pilot.run_welcome(path)
+            return out.getvalue()
+        self.assertEqual(run(), "")  # tracking off: nothing, and nothing remembered
+        with unittest.mock.patch.object(pilot, "plugin_install", return_value=True):
+            said = json.loads(run())
+            self.assertIn("next 20 coding tasks, then one in 5", said["systemMessage"])
+            self.assertEqual(said["hookSpecificOutput"]["hookEventName"], "SessionStart")
+            self.assertEqual(run(), "")
+
+    def test_setup_counts_as_the_welcome(self):
+        claude, _ = self.setup_home()
+        self.run_setup("--host", "claude-code")
+        self.assertEqual(pilot.meta(self.db, "welcomed"), "yes")
+
     def test_installed_entrypoint_and_legacy_database(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, AGENT_ETA_DB=str(Path(tmp) / "history.sqlite3"))

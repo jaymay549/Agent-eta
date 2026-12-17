@@ -23,6 +23,14 @@ class TrialTest(unittest.TestCase):
         self.db.executescript(pilot.SCHEMA)
         self.parser = pilot.parser()
         self.clock = 1000000
+        # Never read this machine's real Claude Code or Codex folders: a copy installed in
+        # ~/.claude/skills is itself a plugin install, which changes the defaults under test.
+        isolated = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(isolated, ignore_errors=True))
+        patcher = unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(isolated / "claude"),
+                                                         "CODEX_HOME": str(isolated / "codex")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def act(self, *args):
         a = self.parser.parse_args(args)

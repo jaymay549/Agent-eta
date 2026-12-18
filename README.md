@@ -14,7 +14,9 @@
   <img src="https://img.shields.io/badge/Codex-skill-black" alt="Codex skill">
 </p>
 
-<p align="center"><b>How long will it really take? Estimates for AI coding tasks that learn from your own results.</b></p>
+<h3 align="center">Your coding agent has no idea how long things take.<br>Agent ETA fixes that.</h3>
+
+<p align="center">Ask Claude Code or Codex how long a task will take and it will happily say 90 minutes for something it finishes in 11. Agent ETA times every task through verification and corrects the next quote with your own results.</p>
 
 <p align="center">
   <picture>
@@ -24,13 +26,59 @@
   </picture>
 </p>
 
-A skill for AI coding agents that quotes how long a coding task will take with the model you are using, times the work through verification, and learns from your own results. Everything is local: Python 3.9+, the standard library, one SQLite file. No account, nothing uploaded.
-
-**Needs:** `python3` (3.9 or later) on your PATH. Works with Claude Code and Codex; other agents can use it by hand (Automatic tracking, Other hosts).
-
-It starts out knowing nothing about your setup. The first quotes are the agent's judgment and tend to run high; each task you finish makes the next quote better, and a weekly review tells you which method has been closest.
+<p align="center"><b>In the author's log the agent's own guess was off by a median of 79 minutes. After Agent ETA, 8.</b></p>
 
 ## Install
+
+**Claude Code** (one command, tracking is on from the first prompt):
+
+```
+/plugin install agent-eta --marketplace jaymay549/Agent-eta
+```
+
+**Codex** (clone, run setup, start a new session):
+
+```sh
+git clone https://github.com/jaymay549/Agent-eta.git ~/.codex/skills/agent-eta
+python3 ~/.codex/skills/agent-eta/scripts/pilot.py setup
+```
+
+Needs `python3` 3.9+. That's it: standard library, one SQLite file, no account, no network. More options in [Install details](#install-details).
+
+## Does it work?
+
+<p align="center">
+  <img src="assets/agent-eta-accuracy.png" alt="Chart of 27 verified coding tasks from the author's log, December 2026, in minutes on a log scale. The ordinary guess runs far above the actual times; the Agent ETA estimate tracks them. Median miss fell from 79 minutes to 8, and from 27 minutes over the first 13 tasks to 4.5 over the last 14.">
+</p>
+
+27 verified tasks on Claude Code, December 2026. The agent's ordinary guess ran about 10x too long. Corrected by its own history, the median miss fell from 79 minutes to 8, and from 27 minutes over the first 13 tasks to 4.5 over the last 14. This is one developer's log; your own numbers are what the skill learns from. The chart is regenerated from an `export` of that log by `assets/src`.
+
+## Why it's different
+
+- **It learns from you, not a benchmark.** Your model, your effort setting, your repos, your habits. Every finished task corrects the next quote.
+- **It times to "verified", not "the agent said done".** The clock runs until tests pass or the finish line you agreed on is met.
+- **It stays on your machine.** Python standard library, one SQLite file in `~/.agent-eta`. Nothing is uploaded. Delete the folder to delete everything.
+- **It tells you which method is winning.** A weekly review compares the agent's raw guess, its inspected estimate, your history and the corrected estimate, and writes calibration notes every later quote reads.
+
+## Using it
+
+Once installed, new coding tasks are timed automatically (every task until 20 are on record, then one in 5). You can also ask for it (`/agent-eta` in Claude Code, `$agent-eta` in Codex):
+
+- “Use agent-eta. I have two hours. Estimate this bug fix and then implement it.”
+- “Use agent-eta to estimate this change. I only want the estimate.”
+- “Use agent-eta to review my last week. Which method worked best?”
+
+### The first weeks
+
+It starts out knowing nothing about your setup, so the first quotes are the agent's own judgment.
+
+- The first estimates run high (the author's were 5 to 14 times the real time). Each finished task corrects the next quote; after about 10, the corrected range usually holds.
+- Every new coding task is timed until 20 are on record, then one in 5.
+- Run a weekly review (“Use agent-eta to review my last week”). It writes this machine's calibration notes, which every later quote reads. Once a week has passed and 5 tasks have finished since the last review, the agent mentions at the end of a timed task that one is due.
+- Say so when you step away from a task, so the agent can pause the clock: the timer cannot tell idle time from work. In the author's log no pause was ever recorded, and the longest outliers were probably idle time.
+- Tell the agent your model and effort setting if it cannot see them: without them, runs on different settings are pooled.
+
+## Install details
 
 <p align="center">
   <img src="assets/agent-eta-install.png" alt="Install: Claude Code users install the plugin with one command and the skill and its hook come together; Codex users clone the skill and run setup; everything stays in one SQLite file in ~/.agent-eta.">
@@ -55,21 +103,9 @@ python3 ~/.codex/skills/agent-eta/scripts/pilot.py setup
 
 `setup` turns tracking on and tells the agent host to ask the script on every prompt: for Claude Code it adds a hook to `~/.claude/settings.json`, for Codex a marked block in `~/.codex/AGENTS.md`. It keeps every other setting, saves the old file beside it (`*.agent-eta-backup`) before the first change, and running it again changes nothing. `--dry-run` shows what it would change, `--remove` undoes it, and `--first` / `--then-every` set the sampling (next section). One run sets up every supported agent it finds on the machine (Claude Code and Codex today), pointing each at its own installed copy when it has one; `--host claude-code` or `--host codex` limits it to one. It also names the other coding agents it finds but cannot set up yet (Cursor, Gemini CLI, Windsurf), so you know to add the line by hand (Automatic tracking, Other hosts), and prints what to expect in the first weeks. When Agent ETA is also installed as a Claude Code plugin, `setup` leaves Claude Code to the plugin's hook and removes an older one from `settings.json`, so the reminder never arrives twice. Without the plugin or `setup` the skill still works, but only on the tasks you ask it to time; the first time it quotes a task with tracking off, the agent offers `setup` once.
 
-### The first weeks
-
-- The first estimates run high (the author's were 5 to 14 times the real time). Each finished task corrects the next quote; after about 10, the corrected range usually holds.
-- Every new coding task is timed until 20 are on record, then one in 5.
-- Run a weekly review (“Use agent-eta to review my last week”). It writes this machine's calibration notes, which every later quote reads. Once a week has passed and 5 tasks have finished since the last review, the agent mentions at the end of a timed task that one is due.
-- Say so when you step away from a task, so the agent can pause the clock: the timer cannot tell idle time from work. In the author's log no pause was ever recorded, and the longest outliers were probably idle time.
-- Tell the agent your model and effort setting if it cannot see them: without them, runs on different settings are pooled.
-
 Both can be installed at once: they share one history file, and a quote records which host and model it was made on. Update with `git pull` in that folder.
 
-Use it on consecutive coding tasks, including the awkward ones. Example requests (`/agent-eta` in Claude Code, `$agent-eta` in Codex):
-
-- “Use agent-eta. I have two hours. Estimate this bug fix and then implement it.”
-- “Use agent-eta to estimate this change. I only want the estimate.”
-- “Use agent-eta to review my last week. Which method worked best?”
+Use it on consecutive coding tasks, including the awkward ones.
 
 The skill checks `open` first and continues a matching pending, running or paused task, so the same work is never quoted twice. Otherwise it records a quote before starting the clock. It tracks a focused session through verification and separately reports elapsed wall time. The week command compares tasks started within the previous seven days, as of the moment it is run; `week --days N` widens it, and each task row carries its project, category and shape so a new quote can be sized against logged work and reuse the same project nickname. The skill runs when invoked, or by itself once automatic tracking is on (next section). You can also use its CLI directly, from any repo:
 
@@ -128,17 +164,9 @@ What to expect:
   <img src="assets/agent-eta-how-it-works.png" alt="How it works, in four steps: Quote, the agent sizes the task against your logged work; Time, the clock runs until the work is verified and pauses when you step away; Close, the real minutes are stored; Learn, your results pull the next estimate toward what really happens. Every finished task feeds the next quote.">
 </p>
 
-The ordinary estimate is the agent's first guess for the same finish line. It is collected by the same agent as the inspected forecast, so anchoring between guesses is possible. The inspected estimate considers reuse, testing, external waits and rework. The agent supplies the inspected range and midpoint. On the first task this is a judgment-based planning estimate for the stated setup. The script has no built-in model timing benchmarks.
+Each quote records three things: the agent's ordinary first guess, an inspected estimate that considers reuse, testing and rework, and the median of your own finished tasks of the same kind. The adjusted estimate corrects the inspected one by how far off past quotes were, leaning on same-model history first and shrinking toward no correction while history is thin. The range then widens to where earlier runs actually landed.
 
-Two independent baselines use the median successful session duration for a matching host, category and work shape. They prefer the same project when it has matches and otherwise use other projects, retaining up to 30 recent matches. The second baseline further requires the same named model and recorded effort. Unknown effort can match unknown effort. Unknown model identities do not qualify for model-specific evidence.
-
-The adjusted estimate corrects the inspected midpoint and both range endpoints using historical ratios of actual minutes to inspected minutes. It takes the ratios from the closest evidence there is: runs on the same model and effort in the cohort, else every model in the cohort, else any successful work on the same host. It applies the median log ratio with weight n/(n+k), shrinking toward a neutral correction on thin history, where k is 1, 2 or 3 for those three sources. The quote reports which source it used (`correction_source`) and how many runs (`correction_observations`). Until 2026-12-08 only same-model ratios were used, with k = 4; replayed over the six logged tasks, that left the adjusted estimate a median of 69 minutes over and the current rule 36 over. The values of k and the cohort rules are provisional design choices.
-
-The planning range starts as the agent's low and high, corrected by the same factor. It is then widened to where earlier runs actually landed: the low end goes down to the midpoint times the lowest ratio seen, the high end up to the midpoint times the highest. A new run falls outside the n seen about 2 times in n+1, so the lowest ratio is further multiplied by n/(n+1) and the highest by (n+1)/n: one run on record halves and doubles, ten barely move it. The range never narrows below what the agent entered. The weekly report counts how many verified tasks landed inside their range and how many fell below or above it. In the author's first review the corrected range alone sat above all six actuals; replayed with the widening, four of the six land inside.
-
-A ratio describes how midpoints were being made when its task was quoted, so two things limit which ratios feed the correction. Every quote records the method number it was made under (`METHOD` in `scripts/pilot.py`, raised whenever `SKILL.md` changes how the agent sizes a task), and only quotes made under the current number count: after an update that changes the sizing instructions, the correction starts again by itself. For a change on one machine (a new calibration note, for example), run `pilot.py recalibrate --note "what changed"`: only tasks quoted after it count. The history baselines keep every task either way. Quotes from before the stamp have no number and never feed the correction. The report directly compares adjusted vs. unadjusted estimates. Calibration uses prior verified successes only. Failed, abandoned, and overdue unfinished tasks count as missed budgets in the report. Unresolved cases still within budget, tasks with unreliable timing, and changed-scope tasks are excluded from budget scoring. Missing baselines stay missing. Timing accuracy uses verified completions and each baseline is paired with the adjusted method on the same available cases.
-
-The stored budget is available session minutes. Leaving a task aside pauses that clock only if the pause was recorded. Wall time always includes breaks. If the timer missed the work but the duration is known from another reliable record (for example, the work continued in another session), `close ID --actual-minutes N` stores N as the session time and marks the note as measured outside the timer; N cannot exceed the wall time since `begin`. A model switch starts a new forecast for remaining work. A quote whose scope changes before any work starts is closed `scope-changed` without beginning it, then requoted. Baseline scores describe the observed mix of tasks and cannot establish a causal model speed difference.
+The full method (cohorts, shrinkage, range widening, method numbers, scoring rules) and the author's first review are in [docs/METHOD.md](docs/METHOD.md).
 
 ## What it runs and what it touches
 
@@ -160,24 +188,6 @@ Nothing is sent anywhere unless you send it. `pilot.py export` prints your close
 - Left out: task titles, project names, finish lines, risks, evidence, notes, task IDs and exact dates. Each row has a `key`, a one-way hash of the local task ID, so the same task exported twice can be counted once.
 
 Host, model and effort are whatever was typed into the quote, so read the file before you share it. There is no shared baseline yet: the export exists so that runs logged now can be pooled later, by method number, once enough people have some. If you change how `SKILL.md` tells the agent to size a task, raise `METHOD` in `scripts/pilot.py` in the same change.
-
-## Does it get closer?
-
-<p align="center">
-  <img src="assets/agent-eta-accuracy.png" alt="Chart of 27 verified coding tasks from the author's log, December 2026, in minutes on a log scale. The ordinary guess runs far above the actual times; the Agent ETA estimate tracks them. Median miss fell from 79 minutes to 8, and from 27 minutes over the first 13 tasks to 4.5 over the last 14.">
-</p>
-
-This is one developer's log (27 verified tasks on Claude Code, December 2026), shown as an example; your own numbers are what the skill learns from. The chart is regenerated from an `export` of that log by `assets/src`.
-
-## What the author's first review found (2026-12-08)
-
-This is one person's log, shown as an example of what a review produces. Six verified tasks, all features on one model and one host (a seventh was marked unmeasured: work ran while its timer was paused). Every inspected midpoint was too high: actual session time was 7% to 18% of it (median 8%), and none of the six landed inside its range. Median error was 196 minutes for the ordinary guess, 88 for the inspected midpoint, 69 for the adjusted estimate, and 10 for the plain history baseline on the four tasks that had one. The shrinkage in the adjusted estimate moved too slowly to catch a bias that size, it reset when the model changed, and it gave no correction to a task of a shape with no history. All three are changed (see How estimates work). The ranges sat above every actual; they now widen to where earlier runs landed. `SKILL.md` now tells the agent to size the inspected estimate against logged tasks, which means the inspected and history methods are not independent, and the author's correction was restarted with `recalibrate` for the same reason. The sample is small and narrow: read these as a direction, not as rates.
-
-## Storage and compatibility
-
-Both CLIs use the local SQLite path `~/.agent-eta/history.sqlite3` or `AGENT_ETA_DB`; the calibration notes are `calibration.md` in the same folder. The pilot adds its own tables (`eta_trial`, `eta_checkpoint`, and `eta_meta` for the `recalibrate` date and the automatic-tracking settings). A history file from an earlier version gains the `method` and `auto` columns the first time the script runs. The original `scripts/eta.py` commands and historical records remain available. Legacy timers lack frozen forecasts and pause information and are excluded from the prospective trial. No account or upload is required.
-
-Use `python3 scripts/pilot.py --help` for CLI operations. Use `python3 -m unittest discover -s tests` to run the trial regression tests.
 
 ## Uninstall
 
